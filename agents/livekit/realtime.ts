@@ -7,6 +7,7 @@ import { ServerOptions, cli } from '@livekit/agents';
 import * as loggerModule from './agent-lib/logger.js';
 import { installExitForensics } from './lib/exit-forensics.js';
 import { runSetup } from './lib/initialise.js';
+import { exitOnBadDeepgramSettings } from './lib/deepgram-endpoint.js';
 import { startRuntimeTelemetry } from './lib/runtime-telemetry.js';
 import worker from './lib/worker.js';
 
@@ -39,6 +40,8 @@ if (process.argv[2] === 'setup') {
   process.on('SIGTERM', () => process.exit(143));
   process.on('SIGINT', () => process.exit(130));
 } else {
+  exitOnBadDeepgramSettings();
+
   // Bound SDK drain below stop_grace_period: completed jobs may still appear busy and never receive a stop signal.
   // Register before cli.runApp and leave the timer unreferenced; see PR #205.
   const drainTimeoutMs = parseInt(process.env.DRAIN_TIMEOUT_MS ?? '270000', 10);

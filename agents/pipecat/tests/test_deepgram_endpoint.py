@@ -8,13 +8,16 @@ Mirrors agents/livekit/test/deepgram-endpoint.test.ts.
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 import urllib.parse
 from contextlib import asynccontextmanager
 
 import pytest
 
 from pipecat_aplisay.aux_stt import aux_stt_agent, output_stt_agent
-from pipecat_aplisay.deepgram_endpoint import DeepgramEndpoint, deepgram_endpoint
+from pipecat_aplisay.deepgram_endpoint import DeepgramEndpoint, deepgram_endpoint, exit_on_bad_settings
 from pipecat_aplisay.fixed_message import _build_message_tts
 from pipecat_aplisay.fallback_message import ResolvedFallbackMessage
 from pipecat_aplisay.voice_session import _build_side_stt, build_stt_service, build_tts_service
@@ -110,29 +113,59 @@ TTS_BUILDERS = {
 }
 
 
-def test_the_settings_read():
+def test_the_settings_read_only_the_spellings_the_engine_start_check_lets_through():
     assert deepgram_endpoint({}) == DeepgramEndpoint()
-    assert deepgram_endpoint({"DEEPGRAM_BASE_URL": "", "DEEPGRAM_MIP_OPT_OUT": ""}) == DeepgramEndpoint()
     assert deepgram_endpoint(EU) == DeepgramEndpoint(
         "https://api.eu.deepgram.com", "wss://api.eu.deepgram.com", True
     )
-    # The two spellings the Pipecat pod's engine start check lets through mean the same here.
-    assert deepgram_endpoint({"DEEPGRAM_BASE_URL": "https://api.eu.deepgram.com/"}).ws_base == "wss://api.eu.deepgram.com"
-    assert deepgram_endpoint({"DEEPGRAM_BASE_URL": "https://dg.example.test:8443"}).http_base == "https://dg.example.test:8443"
-    assert deepgram_endpoint({"DEEPGRAM_MIP_OPT_OUT": "false"}) == DeepgramEndpoint()
+    assert deepgram_endpoint({"DEEPGRAM_BASE_URL": "https://api.eu.deepgram.com/"}) == DeepgramEndpoint(
+        "https://api.eu.deepgram.com", "wss://api.eu.deepgram.com", None
+    )
+    assert deepgram_endpoint({"DEEPGRAM_MIP_OPT_OUT": "true"}) == DeepgramEndpoint(None, None, True)
+    # Compared as written, as the engine does: no trimming, no case folding, set means set.
     for bad in (
+        "",
+        " https://api.eu.deepgram.com",
+        "https://api.eu.deepgram.com ",
+        "https://api.eu.deepgram.com\t",
+        "HTTPS://api.eu.deepgram.com",
+        "https://API.eu.deepgram.com",
         "http://api.eu.deepgram.com",
         "wss://api.eu.deepgram.com",
         "api.eu.deepgram.com",
+        "https://api.eu.deepgram.com:443",
         "https://api.eu.deepgram.com/v1",
         "https://api.eu.deepgram.com//",
-        " https://api.eu.deepgram.com",
+        "https://api.deepgram.com",
+        "https://api.us.deepgram.com",
+        "https://api.eu.deepgram.com.example.test",
     ):
-        with pytest.raises(ValueError, match="DEEPGRAM_BASE_URL must be an https address"):
+        with pytest.raises(ValueError, match="DEEPGRAM_BASE_URL must be https://api.eu.deepgram.com when it is set"):
             deepgram_endpoint({"DEEPGRAM_BASE_URL": bad})
-    for bad in ("1", "yes", "on", "TRUE", "True", "true ", "no"):
-        with pytest.raises(ValueError, match="DEEPGRAM_MIP_OPT_OUT must be true or false"):
+    for bad in ("", "false", "True", "TRUE", "1", "yes", "on", "true ", " true"):
+        with pytest.raises(ValueError, match="DEEPGRAM_MIP_OPT_OUT must be true when it is set"):
             deepgram_endpoint({"DEEPGRAM_MIP_OPT_OUT": bad})
+
+
+def test_at_start_a_value_it_does_not_know_stops_the_worker():
+    exit_on_bad_settings({})
+    exit_on_bad_settings(EU)
+    for env in ({"DEEPGRAM_MIP_OPT_OUT": "1"}, {"DEEPGRAM_BASE_URL": ""}):
+        with pytest.raises(SystemExit) as stopped:
+            exit_on_bad_settings(env)
+        assert stopped.value.code == 1
+
+
+def test_the_worker_process_refuses_to_start_on_a_value_it_does_not_know():
+    """The real entry point: it stops before it listens, so nothing is started."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SECRETENV_") and k != "GOOGLE_SECRETENV_PATH"}
+    # If the check ever failed to stop it, the worker would listen on this machine only, until the timeout.
+    env.update({"DEEPGRAM_MIP_OPT_OUT": "True", "HOST": "127.0.0.1", "PORT": "0"})
+    done = subprocess.run(
+        [sys.executable, "-m", "pipecat_aplisay"], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 1
+    assert "refusing to start: DEEPGRAM_MIP_OPT_OUT must be true when it is set" in done.stderr
 
 
 @pytest.mark.parametrize("name", list(STT_BUILDERS))
@@ -163,7 +196,9 @@ def test_tts_unset_is_as_before(name):
     assert "mip_opt_out" not in urllib.parse.parse_qs(url.query)
 
 
-@pytest.mark.parametrize("env", [{"DEEPGRAM_MIP_OPT_OUT": "1"}, {"DEEPGRAM_BASE_URL": "http://api.eu.deepgram.com"}])
+@pytest.mark.parametrize(
+    "env", [{"DEEPGRAM_MIP_OPT_OUT": "1"}, {"DEEPGRAM_BASE_URL": "http://api.eu.deepgram.com"}, {"DEEPGRAM_BASE_URL": ""}]
+)
 def test_a_value_it_does_not_know_builds_no_service(env, monkeypatch):
     for name, value in env.items():
         monkeypatch.setenv(name, value)

@@ -4,45 +4,54 @@
  * DEEPGRAM_MIP_OPT_OUT. With both unset the plugin keeps its own defaults
  * (api.deepgram.com, mip_opt_out=false), as before.
  *
- * The engine in the Pipecat pod reads the same two names. Same rules as
- * agents/pipecat/pipecat_aplisay/deepgram_endpoint.py.
+ * The engine in the Pipecat pod reads the same two names from the same bundle,
+ * and its start script lets through only these spellings, compared as written.
+ * So the workers accept exactly those, and refuse anything else, an empty value
+ * included. Same rules as agents/pipecat/pipecat_aplisay/deepgram_endpoint.py.
  */
+import logger from "./logger.js";
+
+export const EU_BASE_URL = "https://api.eu.deepgram.com";
 
 export interface DeepgramEndpoint {
-  /** `https://host[:port]`: the TTS plugin's `baseUrl`. */
+  /** `https://api.eu.deepgram.com`: the TTS plugin's `baseUrl`. */
   httpBase?: string;
-  /** `wss://host[:port]`: the STT plugin's `baseUrl`. */
+  /** `wss://api.eu.deepgram.com`: the STT plugin's `baseUrl`, its WebSocket base. */
   wsBase?: string;
-  /** Set only when DEEPGRAM_MIP_OPT_OUT is `true`. */
+  /** Set only when DEEPGRAM_MIP_OPT_OUT is set, to `true`. */
   mipOptOut?: true;
 }
 
-const BASE_URL = /^https:\/\/([A-Za-z0-9.-]+(?::\d{1,5})?)\/?$/;
-
 /** Throws on a value it does not know, so a mistyped setting never sends speech anywhere. */
 export function deepgramEndpoint(env: NodeJS.ProcessEnv = process.env): DeepgramEndpoint {
-  const endpoint: DeepgramEndpoint = {};
   const base = env.DEEPGRAM_BASE_URL;
-  if (base) {
-    const host = BASE_URL.exec(base)?.[1];
-    if (!host) {
-      throw new Error(
-        `DEEPGRAM_BASE_URL must be an https address with no path, such as https://api.eu.deepgram.com (got "${base}")`,
-      );
-    }
-    endpoint.httpBase = `https://${host}`;
-    endpoint.wsBase = `wss://${host}`;
-  }
   const optOut = env.DEEPGRAM_MIP_OPT_OUT;
-  // `true` is the one spelling the Pipecat pod's engine start check lets through.
-  if (optOut === "true") endpoint.mipOptOut = true;
-  else if (optOut && optOut !== "false") {
-    throw new Error(`DEEPGRAM_MIP_OPT_OUT must be true or false (got "${optOut}")`);
+  if (base !== undefined && base !== EU_BASE_URL && base !== `${EU_BASE_URL}/`) {
+    throw new Error(`DEEPGRAM_BASE_URL must be ${EU_BASE_URL} when it is set, or be unset`);
   }
-  return endpoint;
+  if (optOut !== undefined && optOut !== "true") {
+    throw new Error("DEEPGRAM_MIP_OPT_OUT must be true when it is set, or be unset");
+  }
+  return {
+    ...(base !== undefined ? { httpBase: EU_BASE_URL, wsBase: "wss://api.eu.deepgram.com" } : {}),
+    ...(optOut !== undefined ? { mipOptOut: true as const } : {}),
+  };
 }
 
 /** True when either setting is set: a Deepgram stage on LiveKit Inference ignores both. */
 export function deepgramEndpointSet(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.DEEPGRAM_BASE_URL || env.DEEPGRAM_MIP_OPT_OUT);
+  return env.DEEPGRAM_BASE_URL !== undefined || env.DEEPGRAM_MIP_OPT_OUT !== undefined;
+}
+
+/** At worker start: stop on a value the Deepgram clients would refuse, before any call. */
+export function exitOnBadDeepgramSettings(
+  env: NodeJS.ProcessEnv = process.env,
+  exit: (code: number) => void = (code) => process.exit(code),
+): void {
+  try {
+    deepgramEndpoint(env);
+  } catch (e) {
+    logger.error({ err: (e as Error).message }, `refusing to start: ${(e as Error).message}`);
+    exit(1);
+  }
 }

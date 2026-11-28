@@ -51,7 +51,7 @@ async function streamUrl(engine: stt.STT): Promise<URL> {
 
 const deepgram = await import("@livekit/agents-plugin-deepgram");
 const { default: logger } = await import("../lib/logger.js");
-const { deepgramEndpoint } = await import("../lib/deepgram-endpoint.js");
+const { deepgramEndpoint, exitOnBadDeepgramSettings } = await import("../lib/deepgram-endpoint.js");
 const { buildPipelineTts, createVoiceModelAndSession } = await import("../lib/voice-session-factory.js");
 const { buildProviderPipelineTts } = await import("../lib/pipeline-provider-keys.js");
 const { buildAuxStt, buildOutputStt } = await import("../lib/aux-stt.js");
@@ -101,28 +101,39 @@ const ttsEngines: Array<[string, () => any]> = [
   ["the provider builder", () => buildProviderPipelineTts(makeAgent({ tts: DEEPGRAM_TTS }))],
 ];
 
-test("the settings, read", () => {
+test("the settings, read: only the spellings the Pipecat pod's engine start check lets through", () => {
   assert.deepEqual(deepgramEndpoint({}), {});
-  assert.deepEqual(deepgramEndpoint({ DEEPGRAM_BASE_URL: "", DEEPGRAM_MIP_OPT_OUT: "" }), {});
   assert.deepEqual(deepgramEndpoint(EU), {
     httpBase: "https://api.eu.deepgram.com",
     wsBase: "wss://api.eu.deepgram.com",
     mipOptOut: true,
   });
-  // The two spellings the Pipecat pod's engine start check lets through mean the same here.
   assert.deepEqual(deepgramEndpoint({ DEEPGRAM_BASE_URL: "https://api.eu.deepgram.com/" }), {
     httpBase: "https://api.eu.deepgram.com",
     wsBase: "wss://api.eu.deepgram.com",
   });
-  assert.equal(deepgramEndpoint({ DEEPGRAM_BASE_URL: "https://dg.example.test:8443" }).wsBase, "wss://dg.example.test:8443");
-  assert.deepEqual(deepgramEndpoint({ DEEPGRAM_MIP_OPT_OUT: "false" }), {});
-  for (const bad of ["http://api.eu.deepgram.com", "wss://api.eu.deepgram.com", "api.eu.deepgram.com",
-    "https://api.eu.deepgram.com/v1", "https://api.eu.deepgram.com//", " https://api.eu.deepgram.com"]) {
-    assert.throws(() => deepgramEndpoint({ DEEPGRAM_BASE_URL: bad }), /DEEPGRAM_BASE_URL must be an https address/, bad);
+  assert.deepEqual(deepgramEndpoint({ DEEPGRAM_MIP_OPT_OUT: "true" }), { mipOptOut: true });
+  // Compared as written, as the engine does: no trimming, no case folding, set means set.
+  for (const bad of ["", " https://api.eu.deepgram.com", "https://api.eu.deepgram.com ", "https://api.eu.deepgram.com\t",
+    "HTTPS://api.eu.deepgram.com", "https://API.eu.deepgram.com", "http://api.eu.deepgram.com", "wss://api.eu.deepgram.com",
+    "api.eu.deepgram.com", "https://api.eu.deepgram.com:443", "https://api.eu.deepgram.com/v1", "https://api.eu.deepgram.com//",
+    "https://api.deepgram.com", "https://api.us.deepgram.com", "https://api.eu.deepgram.com.example.test"]) {
+    assert.throws(() => deepgramEndpoint({ DEEPGRAM_BASE_URL: bad }), /DEEPGRAM_BASE_URL must be https:\/\/api\.eu\.deepgram\.com when it is set/, JSON.stringify(bad));
   }
-  for (const bad of ["1", "yes", "on", "TRUE", "True", "true ", "no"]) {
-    assert.throws(() => deepgramEndpoint({ DEEPGRAM_MIP_OPT_OUT: bad }), /DEEPGRAM_MIP_OPT_OUT must be true or false/, bad);
+  for (const bad of ["", "false", "True", "TRUE", "1", "yes", "on", "true ", " true"]) {
+    assert.throws(() => deepgramEndpoint({ DEEPGRAM_MIP_OPT_OUT: bad }), /DEEPGRAM_MIP_OPT_OUT must be true when it is set/, JSON.stringify(bad));
   }
+});
+
+test("at worker start: a value it does not know stops the worker, unset and the EU values do not", () => {
+  const exits: number[] = [];
+  const exit = (code: number) => void exits.push(code);
+  exitOnBadDeepgramSettings({}, exit);
+  exitOnBadDeepgramSettings(EU, exit);
+  assert.deepEqual(exits, []);
+  exitOnBadDeepgramSettings({ DEEPGRAM_MIP_OPT_OUT: "1" }, exit);
+  exitOnBadDeepgramSettings({ DEEPGRAM_BASE_URL: "" }, exit);
+  assert.deepEqual(exits, [1, 1]);
 });
 
 for (const [name, build] of sttEngines) {
@@ -157,7 +168,7 @@ for (const [name, build] of ttsEngines) {
 }
 
 test("a value it does not know: no Deepgram client is built", async () => {
-  for (const env of [{ DEEPGRAM_MIP_OPT_OUT: "1" }, { DEEPGRAM_BASE_URL: "http://api.eu.deepgram.com" }]) {
+  for (const env of [{ DEEPGRAM_MIP_OPT_OUT: "1" }, { DEEPGRAM_BASE_URL: "http://api.eu.deepgram.com" }, { DEEPGRAM_BASE_URL: "" }]) {
     await withEnv({ ...KEYS_ON, ...UNSET, ...env }, () => {
       assert.throws(() => buildBridgeStt(makeAgent()), /DEEPGRAM_/);
       assert.throws(() => buildProviderPipelineTts(makeAgent({ tts: DEEPGRAM_TTS })), /DEEPGRAM_/);

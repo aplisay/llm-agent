@@ -3,28 +3,32 @@ of Deepgram's Model Improvement Program: ``DEEPGRAM_BASE_URL`` and
 ``DEEPGRAM_MIP_OPT_OUT``. With both unset the services keep their own defaults
 (api.deepgram.com, no ``mip_opt_out``), as before.
 
-The engine in the Pipecat pod reads the same two names. Same rules as
-agents/livekit/lib/deepgram-endpoint.ts."""
+The engine in the Pipecat pod reads the same two names from the same bundle,
+and its start script lets through only these spellings, compared as written.
+So the workers accept exactly those, and refuse anything else, an empty value
+included. Same rules as agents/livekit/lib/deepgram-endpoint.ts."""
 
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
-_BASE_URL = re.compile(r"^https://([A-Za-z0-9.-]+(?::\d{1,5})?)/?$")
+from loguru import logger
+
+EU_BASE_URL = "https://api.eu.deepgram.com"
 
 
 @dataclass(frozen=True)
 class DeepgramEndpoint:
-    #: ``https://host[:port]``: what the speech to text service takes as
-    #: ``base_url``. Pipecat derives the ``wss://`` address from it.
+    #: ``https://api.eu.deepgram.com``: what the speech to text service takes
+    #: as ``base_url``. Pipecat derives the ``wss://`` address from it.
     http_base: Optional[str] = None
-    #: ``wss://host[:port]``: what the text to speech service takes as ``base_url``.
+    #: ``wss://api.eu.deepgram.com``: what the text to speech service takes as
+    #: ``base_url``. It joins ``/v1/speak`` and opens a WebSocket with it.
     ws_base: Optional[str] = None
-    #: True only when ``DEEPGRAM_MIP_OPT_OUT`` is ``true``. Never False, so an
-    #: unset setting passes nothing to the service, as before.
+    #: True only when ``DEEPGRAM_MIP_OPT_OUT`` is set, to ``true``. Never False,
+    #: so an unset setting passes nothing to the service, as before.
     mip_opt_out: Optional[bool] = None
 
     def service_kwargs(self, base_url: Optional[str]) -> dict[str, Any]:
@@ -40,22 +44,26 @@ class DeepgramEndpoint:
 def deepgram_endpoint(env: Optional[Mapping[str, str]] = None) -> DeepgramEndpoint:
     """Raises on a value it does not know, so a mistyped setting never sends speech anywhere."""
     env = os.environ if env is None else env
-    http_base = ws_base = None
     base = env.get("DEEPGRAM_BASE_URL")
-    if base:
-        match = _BASE_URL.match(base)
-        if not match:
-            raise ValueError(
-                "DEEPGRAM_BASE_URL must be an https address with no path, such as "
-                f'https://api.eu.deepgram.com (got "{base}")'
-            )
-        http_base = f"https://{match.group(1)}"
-        ws_base = f"wss://{match.group(1)}"
     opt_out = env.get("DEEPGRAM_MIP_OPT_OUT")
-    # ``true`` is the one spelling the Pipecat pod's engine start check lets through.
-    if opt_out and opt_out not in ("true", "false"):
-        raise ValueError(f'DEEPGRAM_MIP_OPT_OUT must be true or false (got "{opt_out}")')
-    return DeepgramEndpoint(http_base, ws_base, True if opt_out == "true" else None)
+    if base is not None and base not in (EU_BASE_URL, f"{EU_BASE_URL}/"):
+        raise ValueError(f"DEEPGRAM_BASE_URL must be {EU_BASE_URL} when it is set, or be unset")
+    if opt_out is not None and opt_out != "true":
+        raise ValueError("DEEPGRAM_MIP_OPT_OUT must be true when it is set, or be unset")
+    return DeepgramEndpoint(
+        EU_BASE_URL if base is not None else None,
+        "wss://api.eu.deepgram.com" if base is not None else None,
+        True if opt_out is not None else None,
+    )
+
+
+def exit_on_bad_settings(env: Optional[Mapping[str, str]] = None) -> None:
+    """At worker start: stop on a value the Deepgram services would refuse, before any call."""
+    try:
+        deepgram_endpoint(env)
+    except ValueError as e:
+        logger.error(f"refusing to start: {e}")
+        raise SystemExit(1) from e
 
 
 def check_stt_host(service: Any, endpoint: DeepgramEndpoint) -> None:
