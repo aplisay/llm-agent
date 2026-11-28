@@ -1,4 +1,5 @@
 import { CallRecordingDownload } from '../../../../lib/database.js';
+import defaultLogger from '../../../../lib/logger.js';
 import { requirePermission } from '../../../../lib/auth/permissions.js';
 import { findVisibleCall } from '../../../../lib/call-visibility.js';
 import {
@@ -192,8 +193,7 @@ async function deleteCallRecording(req, res) {
       if (recordingStorageConfig().enabled) await (await openRecordingStore()).delete(objectName);
     } catch (err) {
       // Log but still proceed with clearing metadata
-      // eslint-disable-next-line no-console
-      console.error({ err, callId: call.id, objectName }, 'error deleting recording object from storage');
+      (req.log || defaultLogger).error({ err, callId: call.id, objectName }, 'error deleting recording object from storage');
     }
 
     call.recordingId = null;
@@ -202,8 +202,7 @@ async function deleteCallRecording(req, res) {
 
     return res.status(204).send();
   } catch (err) {
-    // eslint-disable-next-line no-console
-    console.error({ err, callId }, 'error deleting recording for call');
+    (req.log || defaultLogger).error({ err, callId }, 'error deleting recording for call');
     return res.status(500).send({ error: 'Internal server error' });
   }
 }
