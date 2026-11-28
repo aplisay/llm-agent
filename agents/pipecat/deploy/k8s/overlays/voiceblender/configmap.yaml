@@ -47,6 +47,11 @@ data:
   # a packet.
   RTP_PORT_MIN: "10000"
   RTP_PORT_MAX: "20000"
+  # Every Deepgram request the engine makes goes to Deepgram's EU endpoint,
+  # with mip_opt_out=true. start.sh starts the engine with these two values
+  # only. ../../README.md, "voiceblender".
+  DEEPGRAM_BASE_URL: "https://api.eu.deepgram.com"
+  DEEPGRAM_MIP_OPT_OUT: "true"
   LOG_LEVEL: "info"
 
   # Not voiceblender's. The port of its API, which listens on the node's

@@ -16,6 +16,7 @@ resources:
 
 patches:
   - path: daemonset.yaml
+  - path: worker-config.yaml
 
 # The make-sip-cert initContainer runs the worker's image. The base sets the
 # worker's tag before this overlay adds that container, so it is set again.
