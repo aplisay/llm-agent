@@ -105,7 +105,7 @@ describe('agents routes error answers', () => {
     await item.PUT({ params: { agentId: randomUUID() }, body: { prompt: 'Hello' }, query: {}, log }, res);
     expect(res.statusCode).toBe(400);
     expect(res.body).toEqual({
-      message: 'Validation error: Voice Example not supported by example:model',
+      message: 'Validation error',
       errors: [{ message: 'Voice Example not supported by example:model', path: 'options' }],
     });
     expect(JSON.stringify(res.body)).not.toContain(MADE_UP);

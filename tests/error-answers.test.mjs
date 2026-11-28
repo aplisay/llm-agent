@@ -11,7 +11,9 @@ import axios, { AxiosError } from 'axios';
 import pino from 'pino';
 import pinoHttp from 'pino-http';
 import { ValidationError, ValidationErrorItem, DatabaseError } from 'sequelize';
-import { errorBody, errorForLog, internalErrorBody } from '../lib/error-answers.js';
+import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
+import { errorBody, errorForLog, errorOrValueForLog, internalErrorBody } from '../lib/error-answers.js';
 import { serializers } from '../lib/logger.js';
 
 const MADE_UP = 'made-up-value';
@@ -61,10 +63,10 @@ describe('errorBody', () => {
     expect(body).toEqual({ message: 'Agent with ID abc not found' });
   });
 
-  test('a validation error keeps its message and each item\'s message and path', () => {
+  test('a validation error gives a fixed message and each item\'s message and path', () => {
     const body = errorBody(validationError(), 'Example failed');
     expect(body).toEqual({
-      message: 'Validation error: Voice Example not supported by example:model',
+      message: 'Validation error',
       errors: [{ message: 'Voice Example not supported by example:model', path: 'options' }],
     });
     expect(JSON.stringify(body)).not.toContain(MADE_UP);
@@ -122,6 +124,64 @@ describe('errorForLog', () => {
 
   test('a value that is not an error is left as it is', () => {
     expect(errorForLog('just text')).toBe('just text');
+  });
+
+  test('a thrown object that is not an error keeps its plain fields only', () => {
+    expect(errorForLog({ text: 'refused', count: 2, ok: false, nested: { example: MADE_UP } }))
+      .toEqual({ text: 'refused', count: 2, ok: false });
+  });
+});
+
+describe('errorOrValueForLog', () => {
+  test('an error is written as errorForLog writes it', async () => {
+    const err = await httpClientError();
+    expect(errorOrValueForLog(err)).toEqual(errorForLog(err));
+  });
+
+  test('a plain object, a string or a number is left as it is', () => {
+    const data = { message: 'Request failed', status: 404, nested: { example: 'kept' } };
+    expect(errorOrValueForLog(data)).toBe(data);
+    expect(errorOrValueForLog('just text')).toBe('just text');
+    expect(errorOrValueForLog(7)).toBe(7);
+  });
+});
+
+describe('log lines from lib/logger.js in each format', () => {
+  const fixture = fileURLToPath(new URL('./fixtures/log-lines.mjs', import.meta.url));
+  const run = (nodeEnv) => spawnSync(process.execPath, [fixture], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: nodeEnv, LOGLEVEL: 'info', MADE_UP },
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+
+  test('production: an error under error or e, on every kind of logger, has named fields only', () => {
+    const result = run('production');
+    expect(result.status).toBe(0);
+    const lines = result.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    const byMessage = Object.fromEntries(lines.map((line) => [line.message, line]));
+    for (const [message, field] of [
+      ['plain logger, error', 'error'], ['plain logger, e', 'e'], ['child logger, error', 'error'],
+      ['request logger, error', 'error'], ['request logger, e', 'e'],
+    ]) {
+      expect(byMessage[message][field]).toMatchObject({ code: 'ERR_BAD_REQUEST', method: 'GET', url: 'https://api.example.test/v1/calls', status: 403 });
+      expect(byMessage[message][field]).not.toHaveProperty('config');
+    }
+    expect(result.stdout).not.toContain(MADE_UP);
+    expect(byMessage['plain object under error'].error).toEqual({ message: 'Request failed', status: 404 });
+    expect(byMessage['string under error'].error).toBe('just text');
+    expect(byMessage['number under e'].e).toBe(7);
+  });
+
+  test('development: the same lines have named fields only', () => {
+    const result = run('development');
+    expect(result.status).toBe(0);
+    for (const message of ['plain logger, error', 'plain logger, e', 'child logger, error', 'request logger, error', 'request logger, e', 'just text']) {
+      expect(result.stdout).toContain(message);
+    }
+    expect(result.stdout).toContain('https://api.example.test/v1/calls');
+    expect(result.stdout).not.toContain(MADE_UP);
+    expect(result.stdout).not.toContain('page=2');
   });
 });
 
