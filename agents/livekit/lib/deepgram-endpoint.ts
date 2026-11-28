@@ -4,10 +4,12 @@
  * DEEPGRAM_MIP_OPT_OUT. With both unset the plugin keeps its own defaults
  * (api.deepgram.com, mip_opt_out=false), as before.
  *
- * The engine in the Pipecat pod reads the same two names from the same bundle,
- * and its start script lets through only these spellings, compared as written.
- * So the workers accept exactly those, and refuse anything else, an empty value
- * included. Same rules as agents/pipecat/pipecat_aplisay/deepgram_endpoint.py.
+ * The voiceblender media engine, which agents/pipecat/deploy/k8s/overlays/voiceblender
+ * runs beside the Pipecat worker, reads the same two names from the same settings
+ * bundle, and that overlay's scripts/start.sh starts it only with these spellings,
+ * compared as written. So the workers accept exactly those, and refuse anything
+ * else, an empty value included. Same rules as
+ * agents/pipecat/pipecat_aplisay/deepgram_endpoint.py.
  */
 import logger from "./logger.js";
 

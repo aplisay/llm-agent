@@ -57,8 +57,10 @@ def stt_urls(monkeypatch):
         raise _Stop()
         yield  # pragma: no cover
 
-    monkeypatch.setattr(sdk_client, "websockets_client_connect", fake_connect, raising=False)
-    monkeypatch.setattr(raw_client, "websockets_client_connect", fake_connect, raising=False)
+    # This suite has no network guard, so a stub that missed would reach Deepgram. With raising
+    # on (the default), a seam a later SDK renames fails the test here instead.
+    monkeypatch.setattr(sdk_client, "websockets_client_connect", fake_connect)
+    monkeypatch.setattr(raw_client, "websockets_client_connect", fake_connect)
     return seen
 
 
@@ -72,7 +74,7 @@ def _stt_url(service, seen: list[str]) -> urllib.parse.ParseResult:
     return urllib.parse.urlparse(seen[-1])
 
 
-def _tts_url(service) -> urllib.parse.ParseResult:
+def _tts_url(service, monkeypatch) -> urllib.parse.ParseResult:
     seen: list[str] = []
 
     async def fake_connect(url, **_):
@@ -82,8 +84,9 @@ def _tts_url(service) -> urllib.parse.ParseResult:
     async def no_error_frame(*_args, **_kwargs):
         return None
 
-    service._websocket_connect = fake_connect
-    service.push_error_frame = no_error_frame
+    # As for the STT stub: a renamed method fails the test instead of opening a socket.
+    monkeypatch.setattr(service, "_websocket_connect", fake_connect)
+    monkeypatch.setattr(service, "push_error_frame", no_error_frame)
     asyncio.run(service._connect_websocket())
     return urllib.parse.urlparse(seen[-1])
 
@@ -113,7 +116,7 @@ TTS_BUILDERS = {
 }
 
 
-def test_the_settings_read_only_the_spellings_the_engine_start_check_lets_through():
+def test_the_settings_read_only_the_eu_address_and_true_as_written():
     assert deepgram_endpoint({}) == DeepgramEndpoint()
     assert deepgram_endpoint(EU) == DeepgramEndpoint(
         "https://api.eu.deepgram.com", "wss://api.eu.deepgram.com", True
@@ -122,7 +125,7 @@ def test_the_settings_read_only_the_spellings_the_engine_start_check_lets_throug
         "https://api.eu.deepgram.com", "wss://api.eu.deepgram.com", None
     )
     assert deepgram_endpoint({"DEEPGRAM_MIP_OPT_OUT": "true"}) == DeepgramEndpoint(None, None, True)
-    # Compared as written, as the engine does: no trimming, no case folding, set means set.
+    # Compared as written: no trimming, no case folding, and set means set.
     for bad in (
         "",
         " https://api.eu.deepgram.com",
@@ -183,15 +186,15 @@ def test_stt_unset_is_as_before(name, stt_urls):
 
 
 @pytest.mark.parametrize("name", list(TTS_BUILDERS))
-def test_tts_uses_the_eu_host_and_the_opt_out(name, eu):
-    url = _tts_url(TTS_BUILDERS[name]())
+def test_tts_uses_the_eu_host_and_the_opt_out(name, eu, monkeypatch):
+    url = _tts_url(TTS_BUILDERS[name](), monkeypatch)
     assert f"{url.scheme}://{url.netloc}{url.path}" == "wss://api.eu.deepgram.com/v1/speak"
     assert urllib.parse.parse_qs(url.query)["mip_opt_out"] == ["true"]
 
 
 @pytest.mark.parametrize("name", list(TTS_BUILDERS))
-def test_tts_unset_is_as_before(name):
-    url = _tts_url(TTS_BUILDERS[name]())
+def test_tts_unset_is_as_before(name, monkeypatch):
+    url = _tts_url(TTS_BUILDERS[name](), monkeypatch)
     assert f"{url.scheme}://{url.netloc}{url.path}" == "wss://api.deepgram.com/v1/speak"
     assert "mip_opt_out" not in urllib.parse.parse_qs(url.query)
 

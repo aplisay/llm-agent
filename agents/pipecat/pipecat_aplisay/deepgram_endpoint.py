@@ -3,10 +3,11 @@ of Deepgram's Model Improvement Program: ``DEEPGRAM_BASE_URL`` and
 ``DEEPGRAM_MIP_OPT_OUT``. With both unset the services keep their own defaults
 (api.deepgram.com, no ``mip_opt_out``), as before.
 
-The engine in the Pipecat pod reads the same two names from the same bundle,
-and its start script lets through only these spellings, compared as written.
-So the workers accept exactly those, and refuse anything else, an empty value
-included. Same rules as agents/livekit/lib/deepgram-endpoint.ts."""
+The voiceblender media engine, which agents/pipecat/deploy/k8s/overlays/voiceblender
+runs beside this worker, reads the same two names from the same settings bundle,
+and that overlay's scripts/start.sh starts it only with these spellings, compared
+as written. So the workers accept exactly those, and refuse anything else, an
+empty value included. Same rules as agents/livekit/lib/deepgram-endpoint.ts."""
 
 from __future__ import annotations
 

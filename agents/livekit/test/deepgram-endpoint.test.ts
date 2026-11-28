@@ -101,7 +101,7 @@ const ttsEngines: Array<[string, () => any]> = [
   ["the provider builder", () => buildProviderPipelineTts(makeAgent({ tts: DEEPGRAM_TTS }))],
 ];
 
-test("the settings, read: only the spellings the Pipecat pod's engine start check lets through", () => {
+test("the settings, read: only the EU address and true, as written", () => {
   assert.deepEqual(deepgramEndpoint({}), {});
   assert.deepEqual(deepgramEndpoint(EU), {
     httpBase: "https://api.eu.deepgram.com",
@@ -113,7 +113,7 @@ test("the settings, read: only the spellings the Pipecat pod's engine start chec
     wsBase: "wss://api.eu.deepgram.com",
   });
   assert.deepEqual(deepgramEndpoint({ DEEPGRAM_MIP_OPT_OUT: "true" }), { mipOptOut: true });
-  // Compared as written, as the engine does: no trimming, no case folding, set means set.
+  // Compared as written: no trimming, no case folding, and set means set.
   for (const bad of ["", " https://api.eu.deepgram.com", "https://api.eu.deepgram.com ", "https://api.eu.deepgram.com\t",
     "HTTPS://api.eu.deepgram.com", "https://API.eu.deepgram.com", "http://api.eu.deepgram.com", "wss://api.eu.deepgram.com",
     "api.eu.deepgram.com", "https://api.eu.deepgram.com:443", "https://api.eu.deepgram.com/v1", "https://api.eu.deepgram.com//",
