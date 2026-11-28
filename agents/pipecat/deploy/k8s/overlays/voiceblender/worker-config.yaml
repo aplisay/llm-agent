@@ -1,0 +1,11 @@
+# The engine's two Deepgram values (configmap.yaml), for the worker too. The
+# worker does not get voiceblender-config. A worker release that does not
+# read these names ignores them. ../../README.md, "Speech to Deepgram".
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pipecat-config
+  namespace: pipecat
+data:
+  DEEPGRAM_BASE_URL: "https://api.eu.deepgram.com"
+  DEEPGRAM_MIP_OPT_OUT: "true"

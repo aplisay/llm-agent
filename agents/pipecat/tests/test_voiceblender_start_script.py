@@ -15,6 +15,7 @@ import pytest
 OVERLAY = Path(__file__).resolve().parents[1] / "deploy" / "k8s" / "overlays" / "voiceblender"
 START = OVERLAY / "scripts" / "start.sh"
 CONFIGMAP = OVERLAY / "configmap.yaml"
+WORKER_CONFIG = OVERLAY / "worker-config.yaml"
 
 EU = "https://api.eu.deepgram.com"
 STARTED = "voiceblender started"
@@ -158,13 +159,22 @@ def test_the_address_lists_are_still_checked_first(start):
     )
 
 
-def test_the_configmap_values_start_it(start):
-    text = CONFIGMAP.read_text()
+def deepgram_values(path: Path) -> dict[str, str]:
+    text = path.read_text()
     values = {}
     for name in ("DEEPGRAM_BASE_URL", "DEEPGRAM_MIP_OPT_OUT"):
         found = re.findall(rf'^\s*{name}:\s*"([^"]*)"\s*$', text, re.MULTILINE)
-        assert len(found) == 1, f"{name} must be set once in configmap.yaml"
+        assert len(found) == 1, f"{name} must be set once in {path.name}"
         values[name] = found[0]
+    return values
+
+
+def test_the_configmap_values_start_it(start):
+    values = deepgram_values(CONFIGMAP)
     assert values == {"DEEPGRAM_BASE_URL": EU, "DEEPGRAM_MIP_OPT_OUT": "true"}
     code, out = start(**values)
     assert code == 0, out
+
+
+def test_the_worker_gets_the_same_values():
+    assert deepgram_values(WORKER_CONFIG) == deepgram_values(CONFIGMAP)
