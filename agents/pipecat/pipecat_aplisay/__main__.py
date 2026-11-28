@@ -11,7 +11,7 @@ import os
 import uvicorn
 from loguru import logger
 
-from pipecat_aplisay import build_info, secretenv
+from pipecat_aplisay import build_info, deepgram_endpoint, secretenv
 
 
 def _truthy(value: str | None) -> bool:
@@ -40,6 +40,7 @@ def main() -> None:
     # when those aren't set. Runs in the parent process; with RELOAD the uvicorn
     # child inherits the already-decrypted environment.
     secretenv.load()
+    deepgram_endpoint.exit_on_bad_settings()
 
     port = int(os.environ.get("PORT", "8082"))
     # Default to "0.0.0.0" (IPv4 wildcard). Earlier versions used "::"

@@ -23,6 +23,7 @@ import {
 } from "./pipeline-inference-options.js";
 import logger from "./logger.js";
 import { deepgramPluginFormatting } from "./stt-formatting.js";
+import { deepgramEndpoint } from "./deepgram-endpoint.js";
 import { deepgramTtsSpeed, ttsSpeedFor } from "./tts-speed.js";
 
 function truthyEnv(v: string | undefined): boolean {
@@ -95,6 +96,8 @@ export function buildProviderPipelineStt(
   if (Object.keys(formatting).length > 0) {
     logger.info({ stage, model, formatting }, `${stage}: Deepgram STT settings ${JSON.stringify(formatting)}`);
   }
+  const { wsBase, mipOptOut } = deepgramEndpoint();
+  if (wsBase || mipOptOut) logger.info({ stage, baseUrl: wsBase, mipOptOut }, `${stage}: Deepgram STT endpoint`);
   // Pass apiKey at construct time: the Deepgram plugin snapshots env in its module defaults when first imported.
   return new deepgram.STT({
     apiKey,
@@ -103,6 +106,8 @@ export function buildProviderPipelineStt(
     detectLanguage: false,
     // The plugin types endpointing as a number but sends `endpointing || false`, so false passes through.
     ...(formatting as { endpointing?: number }),
+    ...(wsBase ? { baseUrl: wsBase } : {}),
+    ...(mipOptOut ? { mipOptOut } : {}),
   });
 }
 
@@ -178,10 +183,14 @@ function buildDeepgramPluginTts(model: string, agent: Agent): tts.TTS {
       "LIVEKIT_PIPELINE_USE_PROVIDER_KEYS: DEEPGRAM_API_KEY is required for Deepgram TTS (aura).",
     );
   }
+  const { httpBase, mipOptOut } = deepgramEndpoint();
+  if (httpBase || mipOptOut) logger.info({ stage: "tts", baseUrl: httpBase, mipOptOut }, "tts: Deepgram TTS endpoint");
   return new deepgram.TTS({
     apiKey,
     model,
     speed: deepgramTtsSpeed(agent, model),
+    ...(httpBase ? { baseUrl: httpBase } : {}),
+    ...(mipOptOut ? { mipOptOut } : {}),
   });
 }
 
