@@ -26,6 +26,19 @@ sip_list="$(flat "${SIP_ALLOWED_IPS:-}")"
 no_open_range SIP_ALLOWED_IPS "$sip_list"
 no_open_range ALLOWED_IPS "${ALLOWED_IPS:-}"
 
+# Checked here, not only set in the configmap: a key of the same name in the
+# secretenv bundle wins over the configmap, and this runs after the bundle is
+# decrypted. The engine reads looser spellings of both (it trims the address
+# and takes 1, yes, on and any case as true). Only the configmap's spelling,
+# and the address with one closing slash, start it.
+eu_deepgram="https://api.eu.deepgram.com"
+case "${DEEPGRAM_BASE_URL:-}" in
+  "$eu_deepgram" | "$eu_deepgram/") ;;
+  *) fail "DEEPGRAM_BASE_URL must be $eu_deepgram: voiceblender starts only with Deepgram's EU endpoint" ;;
+esac
+[ "${DEEPGRAM_MIP_OPT_OUT:-}" = "true" ] ||
+  fail "DEEPGRAM_MIP_OPT_OUT must be true: voiceblender starts only with Deepgram's model improvement opt-out"
+
 [ -n "${HOST_IP:-}" ] || fail "HOST_IP is not set"
 ext_file="${EXT_IP_FILE:-/etc/node-meta/ext-ip}"
 ext="$("$bb" tr -d '[:space:]' < "$ext_file")" || fail "cannot read $ext_file"
@@ -61,6 +74,6 @@ fi
 
 export INSTANCE_ID="${NODE_NAME:-$HOST_IP}"
 
-echo "start: voiceblender on $HOST_IP (public $ext), SIP ${SIP_PORT:-5060}, TLS ${SIP_TLS_PORT:-off} (${SIP_TLS_CERT:-no certificate}), RTP ${RTP_PORT_MIN:-?}-${RTP_PORT_MAX:-?}"
+echo "start: voiceblender on $HOST_IP (public $ext), SIP ${SIP_PORT:-5060}, TLS ${SIP_TLS_PORT:-off} (${SIP_TLS_CERT:-no certificate}), RTP ${RTP_PORT_MIN:-?}-${RTP_PORT_MAX:-?}, Deepgram $DEEPGRAM_BASE_URL (mip_opt_out $DEEPGRAM_MIP_OPT_OUT)"
 # exec: voiceblender must be process 1 to get the pod's signals.
 exec voiceblender

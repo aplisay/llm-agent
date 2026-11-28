@@ -424,10 +424,117 @@ voiceblender's own variable names.
   was not run with the Docker Hub image.
 - **`pipecat-engine`** is a headless Service with one address for each engine.
   It is for call control and for a SIP edge. Nothing here uses it.
+- **Deepgram.** `DEEPGRAM_BASE_URL=https://api.eu.deepgram.com` and
+  `DEEPGRAM_MIP_OPT_OUT=true`. The engine starts with these two values only.
+  See [Speech to Deepgram](#speech-to-deepgram).
 
 With call control in front of the engine, set `VOICEBLENDER_INBOUND=dispatch`
 on the worker: see
 [voiceblender-integration.md](../../../../docs/voiceblender-integration.md#behind-call-control).
+
+### Speech to Deepgram
+
+The engine sends speech to Deepgram only when a request asks it to:
+
+- **Call control's transcripts.** Call control can ask the engine to
+  transcribe a call.
+- **A bridged transfer's transcript.** For an agent whose
+  `options.bridgedTransferTranscribe` names `provider: "deepgram"`, the
+  worker asks the engine to transcribe both legs of the bridged call. The
+  default provider is `elevenlabs`.
+
+The worker asks the engine for nothing else from Deepgram. An agent's own
+speech to text and text to speech run in the worker container, which does not
+get `voiceblender-config`. A request to the engine may carry its own key.
+Without one the engine uses `DEEPGRAM_API_KEY`, which it has when the
+`pipecat-secretenv` bundle holds the worker's key.
+
+Two engine settings decide how the engine sends a request to Deepgram. What
+Deepgram's pages say each does:
+
+- **`DEEPGRAM_BASE_URL=https://api.eu.deepgram.com`.** The EU endpoint
+  handles and stores a request in the EU, and does not send it to a Deepgram
+  service outside the EU
+  ([regional endpoints](https://developers.deepgram.com/reference/regional-endpoints)).
+  The same key works there. The engine uses this address for speech to text,
+  text to speech and the Deepgram voice agent. Unset, it uses
+  `https://api.deepgram.com`.
+- **`DEEPGRAM_MIP_OPT_OUT=true`.** The engine adds `mip_opt_out=true` to each
+  request. Deepgram then keeps the data only while it handles the request.
+  Unset, the engine leaves it off, and Deepgram keeps requests to improve its
+  models ([your data](https://developers.deepgram.com/trust-security/your-data)).
+
+`start.sh` stops the pod unless `DEEPGRAM_BASE_URL` is exactly
+`https://api.eu.deepgram.com` (one closing slash is let through) and
+`DEEPGRAM_MIP_OPT_OUT` is exactly `true`. The check is in `start.sh`, not
+only in the ConfigMap, because a key of the same name in the
+`pipecat-secretenv` bundle wins over the ConfigMap. Its log line says which
+values it started with. `agents/pipecat/tests/test_voiceblender_start_script.py`
+checks each refusal with a stub engine.
+
+What Deepgram's pages also say, which these settings do not change:
+
+- Account and billing data is processed in the United States, for every
+  endpoint.
+- When the EU region is unavailable, requests fail. They are not sent to
+  another region.
+- The EU endpoint has no Whisper models. The engine asks for `nova-3` unless
+  a request names a model.
+- Each region has its own concurrency limits. Deepgram asks to be told before
+  production traffic moves to a regional endpoint.
+
+**Before call control is set to make transcripts** with engines that this
+overlay starts:
+
+1. **The bundle sets neither name.** A pod whose bundle sets either name to
+   another value does not start. To see whether the `pipecat-secretenv`
+   Secret, or the bundle in it, sets either name, without printing a value:
+
+   ```bash
+   kubectl --context=<cluster> -n pipecat get secret pipecat-secretenv -o json | node -e '
+   const crypto = require("crypto");
+   const data = JSON.parse(require("fs").readFileSync(0, "utf8")).data || {};
+   const text = (k) => Buffer.from(data[k] || "", "base64").toString();
+   let inBundle = [];
+   if (data.SECRETENV_BUNDLE) {
+     const bundle = text("SECRETENV_BUNDLE"), cut = bundle.indexOf(":");
+     const key = crypto.createHmac("sha256", "secretenv").update(text("SECRETENV_KEY")).digest();
+     try {
+       const d = crypto.createDecipheriv("aes-256-cbc", key, Buffer.from(bundle.slice(0, cut), "hex"));
+       inBundle = Object.keys(JSON.parse(Buffer.concat([d.update(bundle.slice(cut + 1), "base64"), d.final()]).toString()));
+     } catch { console.log("cannot decrypt the bundle with the key in the Secret"); process.exit(1); }
+   }
+   console.log("Secret keys:", Object.keys(data).join(" "));
+   for (const n of ["DEEPGRAM_BASE_URL", "DEEPGRAM_MIP_OPT_OUT"]) {
+     const where = [n in data && "a key of the Secret", inBundle.includes(n) && "in the bundle"].filter(Boolean);
+     console.log(n + ":", where.length ? where.join(", ") : "not set");
+   }
+   '
+   ```
+
+   Both should print `not set`. If either is set, have someone who may read
+   the value check it, or take the name out of the bundle, before the apply.
+   Also check the file the bundle is made from, so that the next publish
+   does not add one. This prints a count, and 0 is right:
+
+   ```bash
+   grep -c -E '^[[:space:]]*(export[[:space:]]+)?DEEPGRAM_(BASE_URL|MIP_OPT_OUT)[[:space:]]*=' agents/pipecat/.env.<env>
+   ```
+
+2. **Every Pipecat pod runs the new `start.sh`.** A change to `start.sh`
+   renames the scripts ConfigMap, so an apply rolls every Pipecat pod, one
+   node at a time (see "Stopping" above for calls in progress). A pod that
+   cannot start stops the roll, and the pods not yet rolled keep running.
+   A change to `voiceblender-config` alone does not roll the pods: an engine
+   takes it at its next start. Each engine's log then has a line like:
+
+   ```text
+   start: voiceblender on <private address> (public <address>), …, Deepgram https://api.eu.deepgram.com (mip_opt_out true)
+   ```
+
+   ```bash
+   kubectl --context=<cluster> -n pipecat logs <pod> -c voiceblender | grep '^start:'
+   ```
 
 ## TLS
 
