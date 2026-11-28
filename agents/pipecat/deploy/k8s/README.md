@@ -488,9 +488,12 @@ overlay starts:
 
 1. **The bundle sets neither name, or sets exactly these values.** The
    engine sees what the `pipecat-secretenv` Secret and its bundle set, and a
-   pod whose bundle sets either name to another value does not start. To
-   see whether the Secret, or the bundle in it, sets either name, without
-   printing a value:
+   pod whose bundle sets either name to another value does not start. That
+   is so when a name is in the bundle for another container in the pod, such
+   as the worker: the engine sees it too. In the file the bundle is made
+   from, write `true`, not `True`, `1` or `yes`, and the address with
+   `https://` and no path. To see whether the Secret, or the bundle in it,
+   sets either name, without printing a value:
 
    ```bash
    kubectl --context=<cluster> -n pipecat get secret pipecat-secretenv -o json | node -e '
