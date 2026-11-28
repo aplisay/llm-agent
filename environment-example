@@ -106,6 +106,23 @@ POSTGRES_PASSWORD=
 # Deepgram key: speech-to-text on pipeline rows.
 # DEEPGRAM_API_KEY=
 
+# Where the workers' own Deepgram speech-to-text and text-to-speech go: an
+# https address with no path, such as https://api.eu.deepgram.com, Deepgram's
+# EU endpoint. Deepgram says requests to a regional endpoint are handled and
+# stored in that region. Unset: Deepgram's global endpoint, api.deepgram.com.
+# Other values are refused. The engine in the Pipecat pod reads the same
+# setting. It does not reach speech that goes through LiveKit Inference.
+# DEEPGRAM_BASE_URL=https://api.eu.deepgram.com
+
+# true to send mip_opt_out=true with each request from the workers' own
+# Deepgram clients. Deepgram says it then keeps no audio or text after the
+# response, and that otherwise it keeps them for its Model Improvement
+# Program, which may process them outside the region. Unset or false: as
+# before, Deepgram's default. Other values are refused. The engine in the
+# Pipecat pod reads the same setting. It does not reach speech that goes
+# through LiveKit Inference.
+# DEEPGRAM_MIP_OPT_OUT=true
+
 # Cartesia key: text-to-speech, and the voice list.
 # CARTESIA_API_KEY=
 

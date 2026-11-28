@@ -44,6 +44,7 @@ from pipecat.turns.user_mute.mute_until_first_bot_complete_user_mute_strategy im
     MuteUntilFirstBotCompleteUserMuteStrategy,
 )
 
+from .deepgram_endpoint import check_stt_host, deepgram_endpoint
 from .dtmf import CallbackDtmfAggregator
 from .gpt_live import GptLiveSession, is_gpt_live_model_id
 from .elevenlabs_agents import is_elevenlabs_agents_model_id, max_duration_seconds
@@ -565,11 +566,17 @@ def build_stt_service(agent: dict, long_pause: bool = False) -> Any:
             logger.info(f"Deepgram STT settings: {formatting}")
         no_delay = formatting.pop("no_delay", None)
         settings.update(formatting)
-        return deepgram_stt_service(
+        endpoint = deepgram_endpoint()
+        if endpoint.ws_base or endpoint.mip_opt_out:
+            logger.info(f"Deepgram STT endpoint: {endpoint.ws_base or 'default'}, mip_opt_out={endpoint.mip_opt_out}")
+        service = deepgram_stt_service(
             {"no_delay": no_delay} if no_delay is not None else {},
             api_key=_require_env("DEEPGRAM_API_KEY"),
             **({"settings": DeepgramSTTSettings(**settings)} if settings else {}),
+            **endpoint.service_kwargs(endpoint.http_base),
         )
+        check_stt_host(service, endpoint)
+        return service
     if stt_vendor == "google":
         from pipecat.services.google.stt import GoogleSTTService
 
@@ -689,6 +696,9 @@ def build_tts_service(agent: dict) -> Any:
 
         voice = voice or "aura-asteria-en"
         speed = deepgram_tts_speed(agent, voice)
+        endpoint = deepgram_endpoint()
+        if endpoint.ws_base or endpoint.mip_opt_out:
+            logger.info(f"Deepgram TTS endpoint: {endpoint.ws_base or 'default'}, mip_opt_out={endpoint.mip_opt_out}")
         return DeepgramTTSService(
             api_key=_require_env("DEEPGRAM_API_KEY"),
             voice=voice,
@@ -697,6 +707,8 @@ def build_tts_service(agent: dict) -> Any:
                 if speed is not None
                 else {}
             ),
+            # The WebSocket service takes a wss:// base and adds /v1/speak.
+            **endpoint.service_kwargs(endpoint.ws_base),
         )
     if tts_vendor == "neuphonic":
         from .neuphonic_tts import AplisayNeuphonicTTSService

@@ -93,6 +93,8 @@ Speech-to-text and text-to-speech for pipeline (STT, LLM, TTS) rows. Speech-to-s
 | Variable | Components | Default | Description |
 |---|---|---|---|
 | `DEEPGRAM_API_KEY` | LiveKit, Pipecat |  | Deepgram key: speech-to-text on pipeline rows. Secret. |
+| `DEEPGRAM_BASE_URL` | LiveKit, Pipecat |  | Where the workers' own Deepgram speech-to-text and text-to-speech go: an https address with no path, such as https://api.eu.deepgram.com, Deepgram's EU endpoint. Deepgram says requests to a regional endpoint are handled and stored in that region. Unset: Deepgram's global endpoint, api.deepgram.com. Other values are refused. The engine in the Pipecat pod reads the same setting. It does not reach speech that goes through LiveKit Inference. |
+| `DEEPGRAM_MIP_OPT_OUT` | LiveKit, Pipecat |  | true to send mip_opt_out=true with each request from the workers' own Deepgram clients. Deepgram says it then keeps no audio or text after the response, and that otherwise it keeps them for its Model Improvement Program, which may process them outside the region. Unset or false: as before, Deepgram's default. Other values are refused. The engine in the Pipecat pod reads the same setting. It does not reach speech that goes through LiveKit Inference. |
 | `CARTESIA_API_KEY` | API, LiveKit, Pipecat |  | Cartesia key: text-to-speech, and the voice list. Secret. |
 | `NEUPHONIC_API_KEY` | API, LiveKit, Pipecat |  | Neuphonic key: text-to-speech, and the voice list. Secret. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | API, LiveKit, Pipecat |  | Path to a Google service account JSON file: Google speech, Vertex AI and GCS recording storage. |

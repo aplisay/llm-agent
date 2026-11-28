@@ -26,6 +26,7 @@ import {
   providerTtsKey,
 } from "./pipeline-provider-keys.js";
 import { inferenceSttModelOptions } from "./stt-formatting.js";
+import { deepgramEndpointSet } from "./deepgram-endpoint.js";
 
 export type PipelineRoute = "direct" | "inference";
 
@@ -101,6 +102,13 @@ export function logPipelineRoutes(routes: StageRoute[], agent?: Agent): void {
     logger.warn(
       { agentId, stage, vendor, missingKey },
       `pipeline ${stage}: ${missingKey} is not set, so ${vendor} runs on LiveKit Inference and is billed to the LiveKit project`,
+    );
+  }
+  for (const { stage, vendor, route } of routes) {
+    if (vendor !== "deepgram" || route !== "inference" || !deepgramEndpointSet()) continue;
+    logger.warn(
+      { agentId, stage, vendor },
+      `pipeline ${stage}: deepgram runs on LiveKit Inference, which DEEPGRAM_BASE_URL and DEEPGRAM_MIP_OPT_OUT do not reach`,
     );
   }
 }
