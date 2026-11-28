@@ -486,9 +486,11 @@ What Deepgram's pages also say, which these settings do not change:
 **Before call control is set to make transcripts** with engines that this
 overlay starts:
 
-1. **The bundle sets neither name.** A pod whose bundle sets either name to
-   another value does not start. To see whether the `pipecat-secretenv`
-   Secret, or the bundle in it, sets either name, without printing a value:
+1. **The bundle sets neither name, or sets exactly these values.** The
+   engine sees what the `pipecat-secretenv` Secret and its bundle set, and a
+   pod whose bundle sets either name to another value does not start. To
+   see whether the Secret, or the bundle in it, sets either name, without
+   printing a value:
 
    ```bash
    kubectl --context=<cluster> -n pipecat get secret pipecat-secretenv -o json | node -e '
@@ -512,10 +514,11 @@ overlay starts:
    '
    ```
 
-   Both should print `not set`. If either is set, have someone who may read
-   the value check it, or take the name out of the bundle, before the apply.
-   Also check the file the bundle is made from, so that the next publish
-   does not add one. This prints a count, and 0 is right:
+   `not set` is fine. If either is set, have someone who may read the value
+   check that it is exactly `https://api.eu.deepgram.com` or `true`, before
+   the apply. Also check the file the bundle is made from, so that the next
+   publish does not add another value. This prints a count of the lines
+   that set either name; for each one, the same rule applies:
 
    ```bash
    grep -c -E '^[[:space:]]*(export[[:space:]]+)?DEEPGRAM_(BASE_URL|MIP_OPT_OUT)[[:space:]]*=' agents/pipecat/.env.<env>
