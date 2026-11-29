@@ -240,7 +240,7 @@ export async function reconcileMembers({ set, byLabel, existing = [], user, tran
  * Write a set's name, description and members in one transaction. The set row
  * is locked first, so writes to one set run one at a time. The set's version
  * goes up once if anything changed. Returns null when the set is not found,
- * else the set rendered inside the transaction.
+ * else the set rendered inside the transaction and its version before the write.
  *
  * A write may name the versions it started from: `baseVersion` for the whole
  * set, or `memberVersions` (label to version) for the members it changes or
@@ -260,6 +260,7 @@ export async function writeSet({ setId, user, name, description, byLabel, patch 
     if (baseVersion !== undefined && set.version !== baseVersion) {
       throw new VersionConflictError({ subject: 'agent set', baseVersion, currentVersion: set.version });
     }
+    const versionBefore = set.version;
     const existing = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
     if (memberVersions) {
       assertMemberVersions(existing, [...byLabel.keys(), ...removeLabels], memberVersions);
@@ -273,7 +274,7 @@ export async function writeSet({ setId, user, name, description, byLabel, patch 
       raiseVersion(set);
     }
     await set.save({ transaction });
-    return { set: await renderSet(set.id, user, { transaction }) };
+    return { set: await renderSet(set.id, user, { transaction }), versionBefore };
   });
 }
 
