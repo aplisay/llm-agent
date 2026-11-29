@@ -307,6 +307,8 @@ components:
           type: string
         description:
           type: string
+        version:
+          $ref: "#/components/schemas/EditVersion"
         createdAt:
           type: string
           format: date-time
@@ -318,6 +320,9 @@ components:
           items:
             type: object
             additionalProperties: true
+            properties:
+              version:
+                $ref: "#/components/schemas/EditVersion"
     AgentSetListItem:
       type: object
       description: Summary row returned by GET /agent-sets.
@@ -329,6 +334,8 @@ components:
           type: string
         description:
           type: string
+        version:
+          $ref: "#/components/schemas/EditVersion"
         createdAt:
           type: string
           format: date-time
@@ -351,6 +358,18 @@ components:
                 $ref: "#/components/schemas/ModelName"
               type:
                 $ref: "#/components/schemas/AgentType"
+              version:
+                $ref: "#/components/schemas/EditVersion"
+    EditVersion:
+      type: integer
+      minimum: 1
+      description: |-
+        The version of an agent or an agent set. A higher number is newer. An agent's version goes
+        up with each write that changes what the agent stores; a write that changes only its `keys`
+        does not move it. A set's version goes up once for each write that changes the set's name,
+        its description, its members or any member. Absent until the server's database has been
+        upgraded with `tools/agent-admin.js upgrade-db`.
+      example: 3
     AgentListItem:
       type: object
       description: |-

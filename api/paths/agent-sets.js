@@ -18,6 +18,8 @@ import {
 import { isDecisionModelName } from '../../lib/decision-limits.js';
 import { mergeMemberFunctions, functionNames } from '../../lib/agent-set-functions.js';
 import { assertAgentsNotWired, WiredListenerError } from '../../lib/deployment-guard.js';
+import { agentSnapshot, agentChangedSince, raiseVersion } from '../../lib/edit-versions.js';
+import { presentAttributes } from '../../lib/schema-guards.js';
 
 let log;
 
@@ -43,11 +45,12 @@ export function renderMember(agent) {
 }
 
 /** Fetch and serialise a full agent set with its members. */
-export async function renderSet(setId, user) {
+export async function renderSet(setId, user, { transaction } = {}) {
   const set = await AgentSet.findOne({
     where: { id: setId, ...scopeWhereForUser(user) },
     include: [{ model: Agent, as: 'agents' }],
-    order: [[{ model: Agent, as: 'agents' }, 'label', 'ASC']]
+    order: [[{ model: Agent, as: 'agents' }, 'label', 'ASC']],
+    transaction
   });
   if (!set) {
     return null;
@@ -56,6 +59,7 @@ export async function renderSet(setId, user) {
     id: set.id,
     name: set.name,
     description: set.description,
+    version: set.version,
     createdAt: set.createdAt,
     updatedAt: set.updatedAt,
     agents: (set.agents || []).map(renderMember)
@@ -71,10 +75,14 @@ export async function renderSet(setId, user) {
  * reference a write-only key entry (platform-wired tools) survive a document
  * that omits them, and are deleted only via the member's `removeFunctions`
  * list (see lib/agent-set-functions.js).
+ *
+ * Raises the version of each existing member whose stored definition changes.
+ * `changed` is true when any member was added, removed or changed.
  */
 export async function reconcileMembers({ set, byLabel, existing = [], user, transaction, patch = false, removeLabels = [] }) {
   const existingByLabel = new Map(existing.map((agent) => [agent.label, agent]));
   const removeSet = new Set(removeLabels);
+  const snapshots = new Map(existing.map((agent) => [agent.id, agentSnapshot(agent)]));
 
   // Deletion.
   //  - replace mode (default): full-state reconcile — destroy any existing
@@ -206,10 +214,48 @@ export async function reconcileMembers({ set, byLabel, existing = [], user, tran
     const referrers = await findConversingReferrers(agent.id, { where: scopeWhereForUser(user), transaction, excludeAgentIds: inSetIds });
     assertNotDelegateWithResult({ label, agent, referrers });
   }
+  let changed = toRemove.length > 0;
   for (const { agent } of members) {
+    if (agent.isNewRecord) {
+      changed = true;
+    }
+    else if (agentChangedSince(agent, snapshots.get(agent.id))) {
+      raiseVersion(agent);
+      changed = true;
+    }
     await agent.save({ transaction });
   }
-  return members;
+  return { members, changed };
+}
+
+/**
+ * Write a set's name, description and members in one transaction. The set row
+ * is locked first, so writes to one set run one at a time. The set's version
+ * goes up once if anything changed. Returns null when the set is not found,
+ * else the set rendered inside the transaction.
+ */
+export async function writeSet({ setId, user, name, description, byLabel, patch = false, removeLabels = [] }) {
+  return AgentSet.sequelize.transaction(async (transaction) => {
+    const set = await AgentSet.findOne({
+      where: { id: setId, ...scopeWhereForUser(user) },
+      transaction,
+      lock: transaction.LOCK.UPDATE
+    });
+    if (!set) {
+      return null;
+    }
+    const existing = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
+    set.set({
+      ...(name !== undefined && { name }),
+      ...(description !== undefined && { description })
+    });
+    const { changed } = await reconcileMembers({ set, byLabel, existing, user, transaction, patch, removeLabels });
+    if (changed || set.changed()) {
+      raiseVersion(set);
+    }
+    await set.save({ transaction });
+    return { set: await renderSet(set.id, user, { transaction }) };
+  });
 }
 
 export function sendAgentSetError(req, res, err) {
@@ -306,7 +352,7 @@ const agentSetList = async (req, res) => {
       include: [{
         model: Agent,
         as: 'agents',
-        attributes: ['id', 'label', 'name', 'modelName', 'type']
+        attributes: presentAttributes(Agent, ['id', 'label', 'name', 'modelName', 'type', 'version'])
       }],
       order: [['updatedAt', 'DESC']]
     });
@@ -315,6 +361,7 @@ const agentSetList = async (req, res) => {
         id: set.id,
         name: set.name,
         description: set.description,
+        version: set.version,
         createdAt: set.createdAt,
         updatedAt: set.updatedAt,
         agents: set.agents
@@ -329,7 +376,7 @@ const agentSetList = async (req, res) => {
 
 agentSetList.apiDoc = {
   summary: 'Returns a list of this user\'s agent sets.',
-  description: 'Summary index: each set lists member agents by id, label, name, modelName and type. Use GET /agent-sets/{agentSetId} for full member definitions.',
+  description: 'Summary index: each set lists member agents by id, label, name, modelName, type and version. Use GET /agent-sets/{agentSetId} for full member definitions.',
   operationId: 'listAgentSets',
   tags: ["Agent Sets"],
   responses: {

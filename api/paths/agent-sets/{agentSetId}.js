@@ -1,7 +1,7 @@
 import { Agent, AgentSet } from '../../../lib/database.js';
 import { scopeWhereForUser } from '../../../lib/scope.js';
 import { validateSetLabels } from '../../../lib/agent-set-labels.js';
-import { reconcileMembers, renderSet, sendAgentSetError } from '../agent-sets.js';
+import { renderSet, sendAgentSetError, writeSet } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import { assertAgentsNotWired, WiredListenerError } from '../../../lib/deployment-guard.js';
 
@@ -79,21 +79,13 @@ const agentSetUpdate = async (req, res) => {
   const user = res.locals.user;
 
   try {
-    const set = await AgentSet.findOne({ where: { id: agentSetId, ...scopeWhereForUser(user) } });
-    if (!set) {
+    const byLabel = validateSetLabels(agents);
+    const written = await writeSet({ setId: agentSetId, user, name, description, byLabel });
+    if (!written) {
       return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
     }
-    const byLabel = validateSetLabels(agents);
-    await AgentSet.sequelize.transaction(async (transaction) => {
-      await set.update({
-        ...(name !== undefined && { name }),
-        ...(description !== undefined && { description })
-      }, { transaction });
-      const existing = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
-      await reconcileMembers({ set, byLabel, existing, user, transaction });
-    });
-    log.info({ setId: set.id, labels: [...byLabel.keys()] }, 'agent set updated');
-    res.send(await renderSet(set.id, user));
+    log.info({ setId: agentSetId, labels: [...byLabel.keys()] }, 'agent set updated');
+    res.send(written.set);
   }
   catch (err) {
     sendAgentSetError(req, res, err);

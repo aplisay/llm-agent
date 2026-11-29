@@ -13,6 +13,7 @@ import { Agent, AgentSet } from '../../../lib/database.js';
 import { scopeWhereForUser } from '../../../lib/scope.js';
 import { renderSet, sendAgentSetError } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
+import { raiseVersion } from '../../../lib/edit-versions.js';
 
 let log;
 
@@ -57,10 +58,9 @@ const agentSetFromAgent = async (req, res) => {
         userId: user.id,
         organisationId: user.organisationId ?? null,
       }, { transaction });
-      await agent.update(
-        { agentSetId: created.id, label: labelFor(name || agent.name) },
-        { transaction },
-      );
+      agent.set({ agentSetId: created.id, label: labelFor(name || agent.name) });
+      raiseVersion(agent);
+      await agent.save({ transaction });
       return created;
     });
     log.info({ setId: set.id, agentId }, 'agent set created from existing agent');

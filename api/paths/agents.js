@@ -139,6 +139,9 @@ agentCreate.apiDoc = {
             type: 'object',
             description: 'Agent information',
             properties: {
+              version: {
+                $ref: '#/components/schemas/EditVersion'
+              },
               modelName: {
                 $ref: '#/components/schemas/ModelName'
               },
