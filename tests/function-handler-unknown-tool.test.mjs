@@ -33,8 +33,8 @@ describe('function handler: a call to a tool the agent does not have', () => {
     expect(function_results).toHaveLength(2);
     const [unknown, known] = function_results;
     expect(unknown).toMatchObject({ id: 'a', name: 'search_docs', input: { query: 'transfers' } });
-    expect(JSON.parse(unknown.result)).toEqual({ error: 'Tool "search_docs" is not available. Do not call it again.' });
-    expect(unknown.error).toEqual({ message: 'Tool "search_docs" is not available. Do not call it again.' });
+    expect(JSON.parse(unknown.result)).toEqual({ error: 'Tool "search_docs" is not available now. Carry on without it.' });
+    expect(unknown.error).toEqual({ message: 'Tool "search_docs" is not available now. Carry on without it.' });
     expect(unknown.unknownTool).toBe(true);
     expect(known).toMatchObject({ id: 'b', name: 'lookup', result: 'the answer to life is 42' });
     expect(known.error).toBeUndefined();
@@ -55,9 +55,23 @@ describe('function handler: a call to a tool the agent does not have', () => {
       [{ id: 'a', name: '$TOOL_NAME', input: {} }],
       undefined, [], () => {}, {}, {},
     );
-    expect(JSON.parse(function_results[0].result)).toEqual({ error: 'Tool "$TOOL_NAME" is not available. Do not call it again.' });
+    expect(JSON.parse(function_results[0].result)).toEqual({ error: 'Tool "$TOOL_NAME" is not available now. Carry on without it.' });
     expect(function_results[0].error).toBeDefined();
     expect(function_results[0].unknownTool).toBe(true);
+  });
+
+  test('runs a batch when the caller passes no message handler', async () => {
+    const { function_results } = await functionHandler(
+      [
+        { id: 'a', name: 'search_docs', input: {} },
+        { id: 'b', name: 'lookup', input: { q: 'life' } },
+      ],
+      [lookup], [], undefined, {}, {},
+    );
+    expect(function_results.map((r) => r.result)).toEqual([
+      JSON.stringify({ error: 'Tool "search_docs" is not available now. Carry on without it.' }),
+      'the answer to life is 42',
+    ]);
   });
 
   test('a failed builtin carries error, and is not marked as a call to an unknown tool', async () => {

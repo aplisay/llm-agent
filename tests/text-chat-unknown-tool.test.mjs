@@ -28,7 +28,7 @@ const lookup = {
   input_schema: { type: 'object', properties: { q: { type: 'string', description: 'query' } } },
 };
 
-const NOT_AVAILABLE = JSON.stringify({ error: 'Tool "search_docs" is not available. Do not call it again.' });
+const NOT_AVAILABLE = JSON.stringify({ error: 'Tool "search_docs" is not available now. Carry on without it.' });
 
 const driverArgs = (modelName) => ({
   logger,
