@@ -35,7 +35,11 @@ describe('row locks of agent and agent set writes', () => {
     const item = (await import('../api/paths/agent-sets/{agentSetId}.js')).default(log);
     const agentItem = (await import('../api/paths/agents/{agentId}.js')).default(log);
     const agents = (await import('../api/paths/agents.js')).default(log, {}, {});
-    routes = { createSet: collection.POST, putSet: item.PUT, deleteSet: item.DELETE, putAgent: agentItem.PUT, createAgent: agents.POST };
+    const fromAgent = (await import('../api/paths/agent-sets/from-agent.js')).default(log);
+    routes = {
+      createSet: collection.POST, putSet: item.PUT, deleteSet: item.DELETE, putAgent: agentItem.PUT, createAgent: agents.POST,
+      fromAgent: fromAgent.POST,
+    };
     Livekit = (await import('../lib/handlers/livekit.js')).default;
     ({ patchAgentSetForAgent } = await import('../lib/agent-set-service.js'));
   }, 60000);
@@ -134,6 +138,51 @@ describe('row locks of agent and agent set writes', () => {
 
     expect((await deleting).statusCode).toBe(200);
     expect(await AgentSet.findByPk(set.id)).toBeNull();
+  });
+
+  test('moving an agent into a set while a write holds the agent: the move waits, and counts both changes', async () => {
+    const solo = await createAgent('Solo');
+    const held = await sequelize.transaction();
+    let moving;
+    try {
+      await Agent.findOne({ where: { id: solo.id }, transaction: held, lock: held.LOCK.NO_KEY_UPDATE });
+      moving = call(routes.fromAgent, { agentId: solo.id });
+      await waitForLockWait();
+      await sequelize.query('UPDATE agents SET prompt = :prompt, version = version + 1 WHERE id = :id',
+        { replacements: { prompt: 'Written while held.', id: solo.id }, transaction: held });
+      await held.commit();
+    }
+    catch (err) {
+      await held.rollback().catch(() => {});
+      throw err;
+    }
+    const moved = await moving;
+    expect(moved.statusCode).toBe(200);
+    const after = await Agent.findByPk(solo.id);
+    expect([after.version, after.prompt, after.agentSetId]).toEqual([3, 'Written while held.', moved.body.id]);
+  });
+
+  test('a write to an agent that is moved into a set before the write locks it is written as a member, and raises the set', async () => {
+    const solo = await createAgent('Solo');
+    const held = await sequelize.transaction();
+    let writing;
+    let set;
+    try {
+      await Agent.findOne({ where: { id: solo.id }, transaction: held, lock: held.LOCK.UPDATE });
+      set = await AgentSet.create({ name: 'Moved', userId: user.id, organisationId: user.organisationId }, { transaction: held });
+      await sequelize.query("UPDATE agents SET agent_set_id = :set, label = 'solo', version = version + 1 WHERE id = :id",
+        { replacements: { set: set.id, id: solo.id }, transaction: held });
+      writing = call(routes.putAgent, { prompt: 'Written as a member.' }, { agentId: solo.id });
+      await waitForLockWait();
+      await held.commit();
+    }
+    catch (err) {
+      await held.rollback().catch(() => {});
+      throw err;
+    }
+    expect((await writing).statusCode).toBe(200);
+    expect((await AgentSet.findByPk(set.id)).version).toBe(2);
+    expect((await Agent.findByPk(solo.id)).version).toBe(3);
   });
 
   test('while a write waits for a voice vendor that does not answer, other writes and call rows do not wait', async () => {

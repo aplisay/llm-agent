@@ -52,7 +52,8 @@ const agentSetFromAgent = async (req, res) => {
       read.set({ label });
       await checkAsSave(read);
       return AgentSet.sequelize.transaction(async (transaction) => {
-        const agent = await Agent.findOne({ where, transaction });
+        // FOR UPDATE: the move writes agent_set_id and label, which a unique index covers.
+        const agent = await Agent.findOne({ where, transaction, lock: transaction.LOCK.UPDATE });
         if (!agent) throw refuse(404, `Agent with ID ${agentId} not found`);
         if (agentChangedSince(agent, checked)) throw new RowsChanged();
         const created = await AgentSet.create({
