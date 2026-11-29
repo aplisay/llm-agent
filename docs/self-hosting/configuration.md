@@ -316,6 +316,7 @@ User sign-up with better-auth, the waitlist and outbound email. Only needed besi
 | `BETTER_AUTH_SECRET` | API |  | Random secret of 32 characters or more. Required when BETTER_AUTH_ENABLED=true. Secret. |
 | `BETTER_AUTH_URL` | API | `http://localhost:<port>` | Public base URL of this API, used to build OAuth callback URLs. |
 | `BETTER_AUTH_TRUSTED_ORIGINS` | API |  | Front-end origins allowed to call the auth routes, comma separated. |
+| `FIREBASE_SIGN_IN` | API | `accept` | accept, or refuse to stop the legacy Firebase sign-in. A refused Firebase token gets 401 firebase_sign_in_retired. API keys and better-auth are not affected. |
 | `BETTER_AUTH_REQUIRE_EMAIL_VERIFICATION` | API | `false` | true to require a verified email address before sign-in. |
 | `BETTER_AUTH_GOOGLE_CLIENT_ID` | API |  | Google OAuth client id for Google sign-in. |
 | `BETTER_AUTH_GOOGLE_CLIENT_SECRET` | API |  | Google OAuth client secret. Secret. |
