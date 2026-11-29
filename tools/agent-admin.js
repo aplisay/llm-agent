@@ -20,7 +20,8 @@ const optionDefinitions = [
   { name: 'joinOnly', alias: 'j', type: Boolean },
   { name: 'days', type: Number },
   { name: 'execute', type: Boolean },
-  { name: 'limit', type: Number }
+  { name: 'limit', type: Number },
+  { name: 'file', alias: 'f', type: String }
 ];
 const options = commandLineArgs(optionDefinitions);
 const configArgs = options.path && { path: dir.resolve(process.cwd(), options.path) };
@@ -32,7 +33,7 @@ let started;
 
 if (!command) {
   console.log(`Usage: ${process.argv[1]} --command <command> [options]`);
-  console.log(`Commands: add-org, usage, add-user, add-authkey, list-authkeys, delete-authkey, upgrade-db, normalise-orgs, purge-invocation-logs, purge-ultravox-calls`);
+  console.log(`Commands: add-org, usage, add-user, add-authkey, list-authkeys, delete-authkey, upgrade-db, normalise-orgs, purge-invocation-logs, purge-ultravox-calls, auth-census, identity-snapshot, set-user-email, import-firebase-verified`);
   console.log(`Options: --path <path> -p <path> - specify the path to the.env file`);
   console.log(`Options: --email <email> -e <email> - specify the email address`);
   console.log(`Options: --orgName <orgName> -o <orgName> - specify the organisation name`);
@@ -44,6 +45,8 @@ if (!command) {
   console.log(`Options: --days <n> - purge-*: delete items created more than n days ago (default 30)`);
   console.log(`Options: --execute - purge-*: really delete; without it the command only reports what it would delete`);
   console.log(`Options: --limit <n> - purge-*: delete at most n items, oldest first`);
+  console.log(`Options: --file <path> -f <path> - import-firebase-verified: the JSON user export to read`);
+  console.log(`Options: --execute - import-firebase-verified: really write; without it the command only reports`);
 
   exit(1);
 }
@@ -219,6 +222,35 @@ async function main() {
         await authKey.destroy();
         logger.info({  }, 'deleted AuthKey');
         break;
+      // Moving legacy sign-ins to better-auth. None of these prints a key or an address.
+      case 'auth-census': {
+        const { authCensus } = await import('../lib/account-move.js');
+        console.log(JSON.stringify(await authCensus(User.sequelize), null, 2));
+        break;
+      }
+      case 'identity-snapshot': {
+        const { identitySnapshot } = await import('../lib/account-move.js');
+        for (const line of await identitySnapshot(User.sequelize)) console.log(line);
+        break;
+      }
+      case 'set-user-email': {
+        const { setUserEmail } = await import('../lib/account-move.js');
+        await setUserEmail(User.sequelize, options.userId, options.email);
+        User.cachedUsers.delete(options.userId);
+        logger.info({ userId: options.userId }, 'user email changed and marked verified');
+        break;
+      }
+      case 'import-firebase-verified': {
+        if (!options.file) throw new Error('Please give the export file with --file');
+        const { readFile } = await import('node:fs/promises');
+        const { importFirebaseVerified } = await import('../lib/account-move.js');
+        const exported = JSON.parse(await readFile(options.file, 'utf8'));
+        const report = await importFirebaseVerified(User.sequelize, exported, { execute: !!options.execute });
+        console.log(`import-firebase-verified: ${options.execute ? 'EXECUTED' : 'DRY RUN, nothing written (add --execute to write)'}`);
+        console.log(JSON.stringify(report, null, 2));
+        break;
+      }
+
       case 'upgrade-db': {
         // The Sequelize schema sync already ran above (DB_FORCE_SYNC=true set for
         // this command). Now bring better-auth's OWN tables (account/session/
