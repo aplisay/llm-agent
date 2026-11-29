@@ -7,7 +7,7 @@ import { stepOff } from '../lib/schema-guards.js';
 import { versionsReady, raiseVersion, agentSnapshot, agentChangedSince } from '../lib/edit-versions.js';
 
 function row(values) {
-  return { ...values, getDataValue(field) { return this[field]; } };
+  return { ...values, get(field) { return this[field]; } };
 }
 
 describe('edit versions', () => {
