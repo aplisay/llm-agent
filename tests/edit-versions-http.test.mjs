@@ -78,6 +78,10 @@ describe('baseVersion over HTTP', () => {
     expect((await api('delete', `/agents/${agentId}`).send({ baseVersion: 1 })).status).toBe(400);
     expect((await api('delete', `/agent-sets/${set.id}`).send({ baseVersion: 2 })).status).toBe(400);
     expect((await api('delete', `/agents/${agentId}?baseVersion=x`)).status).toBe(400);
+    for (const bad of ['1.7', '01', '1e0', '%201', '0', '-1', '2.0']) {
+      expect([bad, (await api('delete', `/agents/${agentId}?baseVersion=${bad}`)).status]).toEqual([bad, 400]);
+      expect([bad, (await api('delete', `/agent-sets/${set.id}?baseVersion=${bad}`)).status]).toEqual([bad, 400]);
+    }
     expect((await api('delete', `/agents/${agentId}?baseVersion=1`)).status).toBe(409);
     expect((await api('delete', `/agent-sets/${set.id}?baseVersion=1`)).status).toBe(409);
     expect((await api('delete', `/agent-sets/${set.id}?baseVersion=2`)).status).toBe(200);

@@ -221,7 +221,7 @@ agentSetDelete.apiDoc = {
     in: 'query',
     name: 'baseVersion',
     required: false,
-    schema: { type: 'integer', minimum: 1 }
+    schema: { type: 'string', pattern: '^[1-9][0-9]{0,14}$' }
   }],
   responses: {
     200: {
