@@ -1,6 +1,6 @@
 # Cloud Build — livekit-agent (beta channel).
 #
-# Trigger: push of a beta version tag (beta-n.n.n) on aplisay/llm-agent — a
+# Trigger: push of a beta version tag (beta-n.n.n) on aplisay/aplisay — a
 # beta tag is a whole-stack snapshot, so this fires alongside llm-agent-beta
 # and pipecat-beta (no jambonz: it is being dropped, so it has no beta channel):
 #

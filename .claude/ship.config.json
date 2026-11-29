@@ -1,7 +1,7 @@
 {
   "kitRepo": "aplisay/ship-kit",
   "kitRef": "main",
-  "repo": "aplisay/llm-agent",
+  "repo": "aplisay/aplisay",
   "base": "next",
   "releaseBranches": ["main", "master"],
   "actionLabel": "action",

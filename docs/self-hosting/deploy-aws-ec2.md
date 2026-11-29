@@ -159,7 +159,7 @@ Sign in again. Then follow the [local quickstart](quickstart-local.md). In
 short:
 
 ```shell
-git clone https://github.com/aplisay/llm-agent.git
+git clone https://github.com/aplisay/aplisay.git llm-agent
 cd llm-agent
 scripts/compose-setup.sh        # prints the first API key; keep it
 docker compose up --build -d

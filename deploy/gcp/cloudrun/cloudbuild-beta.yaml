@@ -1,7 +1,7 @@
 # Cloud Build — llm-agent server (beta channel).
 #
 # Trigger: push of a beta version tag (beta-n.n.n, e.g. beta-0.1.0) on
-# aplisay/llm-agent:
+# aplisay/aplisay:
 #
 #   gcloud builds triggers create github --project=llm-voice \
 #       --name=llm-agent-beta \
