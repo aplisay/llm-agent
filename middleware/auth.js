@@ -10,6 +10,21 @@ import { bootstrapSettled } from '../lib/bootstrap.js';
 import { timingSafeEqual } from 'node:crypto';
 
 const UNKNOWN_TOKEN = 'Authentication error: unknown API key or token';
+const FIREBASE_RETIRED = {
+  message: 'firebase_sign_in_retired',
+  detail: 'This sign-in method has been replaced. Reload the page and sign in again.',
+};
+
+// Read without checking the signature: the answer can only be a refusal.
+function isFirebaseIdToken(token) {
+  try {
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+    return typeof payload?.iss === 'string' && payload.iss.startsWith('https://securetoken.google.com/');
+  }
+  catch {
+    return false;
+  }
+}
 
 /**
  * Constant-time token comparison, for a secret presented by an untrusted
@@ -307,6 +322,13 @@ function init(app, logger) {
               res.locals.user.sql = { where: scopeWhereForUser(res.locals.user) };
               if (!gateAccount(res)) return;   // provisional/suspended user or inactive org => 403
               next();
+            }
+            else if (process.env.FIREBASE_SIGN_IN === 'refuse') {
+              if (isFirebaseIdToken(token)) {
+                res.status(401).json(FIREBASE_RETIRED);
+                return;
+              }
+              throw new Error(UNKNOWN_TOKEN);
             }
             else {
               const firebase = await loadFirebase(logger);

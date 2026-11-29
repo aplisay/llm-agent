@@ -118,6 +118,9 @@ components:
         an Aplisay API key issued for your account, or the identity token of a signed-in platform
         user. Keys are scoped to your organisation: agents, calls, numbers and usage are only ever
         visible within the organisation that owns them.
+
+        A 401 carries `message`. `firebase_sign_in_retired` means the token came from a sign-in
+        method this server no longer accepts: sign in again.
   schemas:
     Model:
       type: object
