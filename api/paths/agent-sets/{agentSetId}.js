@@ -130,7 +130,8 @@ agentSetUpdate.apiDoc = {
       }
     },
     409: {
-      description: 'A member removed by this document still has a phone number or SIP registration listening on it — undeploy first.',
+      description: `A member removed by this document still has a phone number or SIP registration listening on it:
+                    undeploy first. Or \`write_conflict\`: the agent set changed while this write was being checked, on each of three tries. Nothing was written. Send it again.`,
       content: {
         'application/json': {
           schema: {

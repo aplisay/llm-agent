@@ -1,4 +1,5 @@
-import { setupRealDatabase, teardownRealDatabase, Agent, AgentSet, User, Organisation } from './setup/database-test-wrapper.js';
+import { jest } from '@jest/globals';
+import { setupRealDatabase, teardownRealDatabase, Agent, AgentSet, Call, User, Organisation } from './setup/database-test-wrapper.js';
 import { randomUUID } from 'crypto';
 
 /**
@@ -25,7 +26,7 @@ function member(label, extra = {}) {
 }
 
 describe('row locks of agent and agent set writes', () => {
-  let routes, user, sequelize;
+  let routes, user, sequelize, Livekit, patchAgentSetForAgent;
 
   beforeAll(async () => {
     await setupRealDatabase();
@@ -33,8 +34,13 @@ describe('row locks of agent and agent set writes', () => {
     const collection = (await import('../api/paths/agent-sets.js')).default(log);
     const item = (await import('../api/paths/agent-sets/{agentSetId}.js')).default(log);
     const agentItem = (await import('../api/paths/agents/{agentId}.js')).default(log);
-    routes = { createSet: collection.POST, deleteSet: item.DELETE, putAgent: agentItem.PUT };
+    const agents = (await import('../api/paths/agents.js')).default(log, {}, {});
+    routes = { createSet: collection.POST, putSet: item.PUT, deleteSet: item.DELETE, putAgent: agentItem.PUT, createAgent: agents.POST };
+    Livekit = (await import('../lib/handlers/livekit.js')).default;
+    ({ patchAgentSetForAgent } = await import('../lib/agent-set-service.js'));
   }, 60000);
+
+  afterEach(() => jest.restoreAllMocks());
 
   afterAll(async () => {
     await teardownRealDatabase();
@@ -59,6 +65,41 @@ describe('row locks of agent and agent set writes', () => {
     const res = await call(routes.createSet, { name: 'Team', agents: [member('reception'), member('billing')] });
     expect(res.statusCode).toBe(200);
     return res.body;
+  }
+
+  async function createAgent(name) {
+    const res = await call(routes.createAgent, { modelName: VOICE_MODEL, prompt: 'Hello.', name });
+    expect(res.statusCode).toBe(200);
+    return res.body;
+  }
+
+  /** A call row for `agentId`, made in a transaction as the workers' call route makes it. */
+  const callRow = (agentId) => sequelize.transaction((transaction) => Call.create({
+    id: randomUUID(), agentId, userId: user.id, organisationId: user.organisationId,
+    callerId: '+441', calledId: '+442', platform: 'livekit',
+  }, { transaction }));
+
+  /** Rejects when `promise` takes longer than `ms`. */
+  const within = (ms, promise, what) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} waited more than ${ms} ms`)), ms)),
+  ]);
+
+  /** A voice vendor that does not answer until `release()`, then lists one voice. */
+  function silentVendor() {
+    let release;
+    const answered = new Promise((resolve) => { release = resolve; });
+    const asked = jest.spyOn(Livekit, 'voices', 'get')
+      .mockImplementation(() => answered.then(() => ({ ultravox: { 'en-GB': [{ name: 'Mark', gender: 'male' }] } })));
+    return { asked, release };
+  }
+
+  async function until(predicate, what) {
+    const deadline = Date.now() + 5000;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
   }
 
   /** Resolves once some query in this database is waiting on a lock. */
@@ -93,5 +134,75 @@ describe('row locks of agent and agent set writes', () => {
 
     expect((await deleting).statusCode).toBe(200);
     expect(await AgentSet.findByPk(set.id)).toBeNull();
+  });
+
+  test('while a write waits for a voice vendor that does not answer, other writes and call rows do not wait', async () => {
+    const solo = await createAgent('Solo');
+    const set = await createTeam();
+    const billing = set.agents.find((a) => a.label === 'billing');
+    const vendor = silentVendor();
+    const voice = { options: { tts: { voice: 'Mark' } } };
+    const owner = { userId: user.id, organisationId: user.organisationId };
+
+    const waitingSolo = call(routes.putAgent, voice, { agentId: solo.id });
+    const waitingMember = call(routes.putAgent, voice, { agentId: billing.id });
+    const waitingPatch = patchAgentSetForAgent(set.id, { agents: [{ label: 'billing', ...voice, prompt: 'Patched.' }] }, owner);
+    let quick;
+    try {
+      await until(() => vendor.asked.mock.calls.length >= 3, 'the three writes to ask the vendor');
+      quick = await within(3000, Promise.all([
+        call(routes.putAgent, { prompt: 'Solo, changed meanwhile.' }, { agentId: solo.id }),
+        call(routes.putAgent, { prompt: 'Reception, changed meanwhile.' }, { agentId: set.agents.find((a) => a.label === 'reception').id }),
+        call(routes.putSet, { name: 'Renamed meanwhile', agents: [member('reception'), member('billing')] }, { agentSetId: set.id }),
+        callRow(solo.id),
+        callRow(billing.id),
+      ]), 'the other writes and call rows');
+    }
+    finally {
+      vendor.release();
+    }
+    expect(quick.slice(0, 3).map((r) => r.statusCode)).toEqual([200, 200, 200]);
+    const [soloRes, memberRes, patched] = await Promise.all([waitingSolo, waitingMember, waitingPatch]);
+    expect([soloRes.statusCode, memberRes.statusCode]).toEqual([200, 200]);
+    expect(patched.agents.find((a) => a.label === 'billing').prompt).toBe('Patched.');
+    const after = await Agent.findByPk(solo.id);
+    expect(after.prompt).toBe('Solo, changed meanwhile.');
+    expect(after.options.tts.voice).toBe('Mark');
+  });
+
+  test('a write whose agent changes between its check and its transaction on every try answers 409 and writes nothing', async () => {
+    const solo = await createAgent('Solo');
+    let n = 0;
+    jest.spyOn(Livekit, 'voices', 'get').mockImplementation(async () => {
+      n += 1;
+      await sequelize.query('UPDATE agents SET prompt = :prompt WHERE id = :id', { replacements: { prompt: `Changed ${n}.`, id: solo.id } });
+      return { ultravox: { 'en-GB': [{ name: 'Mark', gender: 'male' }] } };
+    });
+    const res = await call(routes.putAgent, { options: { tts: { voice: 'Mark' } } }, { agentId: solo.id });
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({ code: 'write_conflict', message: 'The agent changed while this write was being checked. Send it again.' });
+    expect(n).toBe(3);
+    expect((await Agent.findByPk(solo.id)).options?.tts?.voice).toBeUndefined();
+  });
+
+  test('a call row for a set-less agent is made while a write to that agent holds its row', async () => {
+    const solo = await createAgent('Solo');
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    const save = Agent.prototype.save;
+    const saving = jest.spyOn(Agent.prototype, 'save').mockImplementation(async function held(options, ...rest) {
+      if (options?.validate === false) await released;
+      return save.call(this, options, ...rest);
+    });
+
+    const writing = call(routes.putAgent, { prompt: 'Held.' }, { agentId: solo.id });
+    try {
+      await until(() => saving.mock.calls.some(([options]) => options?.validate === false), 'the write to hold the row');
+      await within(3000, callRow(solo.id), 'the call row');
+    }
+    finally {
+      release();
+    }
+    expect((await writing).statusCode).toBe(200);
   });
 });
