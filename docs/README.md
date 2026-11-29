@@ -1,4 +1,4 @@
-# llm-agent documentation
+# Aplisay documentation
 
 Index of the docs in this directory. Start with the first table if you're new; the rest are feature and integration references. Platform-level (hosted Aplisay) guides live at [aplisay.com/docs](https://aplisay.com/docs), and the REST API reference at [llm.aplisay.com/api](https://llm.aplisay.com/api).
 

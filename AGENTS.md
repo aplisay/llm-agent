@@ -5,7 +5,7 @@ it too.
 
 ## What this is
 
-`llm-agent` is the open-source core of the Aplisay voice AI platform. You
+This repository is the open-source core of the Aplisay voice AI platform. You
 define an agent as JSON (prompt, model, voice, tools). The platform runs it on
 a phone call (SIP) or in a browser (WebRTC).
 

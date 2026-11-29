@@ -52,7 +52,7 @@ warm-transfer-by-REFER are sufficient, TLS/SRTP can be a later pass.
                   |   {session_id} WS     |
                   +-----------+-----------+
                               |
-                              | HTTP to llm-agent
+                              | HTTP to the API server
                               v
                         (api_client.*)
 ```

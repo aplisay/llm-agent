@@ -1,4 +1,4 @@
-# CONTEXT.md — agent onboarding for `llm-agent`
+# CONTEXT.md — agent onboarding for the Aplisay server
 
 > **STATUS: STARTER / PROVISIONAL.** This file was scaffolded as part of the ship-kit
 > install and captures the structure that is observable from the tree. The sections marked
@@ -6,7 +6,7 @@
 > `/ship` run*, because the parallel agents and reviewers rely on this file being correct.
 > In particular: confirm the Definition of Done (§4), conventions (§10), and hot files (§11).
 
-You are editing **llm-agent**, Aplisay's voice-agent orchestration backend: an HTTP/WebSocket
+You are editing the **Aplisay server**, a voice-agent orchestration backend: an HTTP/WebSocket
 API that provisions and drives conversational voice agents across multiple gateways
 (LiveKit, Pipecat, Jambonz) and LLM providers. Read this fully before touching code.
 

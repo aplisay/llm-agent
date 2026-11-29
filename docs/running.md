@@ -1,4 +1,4 @@
-# Running llm-agent
+# Running Aplisay
 
 How to get from a clone to an agent you can talk to: install, environment, database, workers, tests and deployment. For what the pieces *are*, read the [architecture overview](architecture.md) first.
 
