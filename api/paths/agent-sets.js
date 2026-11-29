@@ -18,7 +18,15 @@ import {
 import { isDecisionModelName } from '../../lib/decision-limits.js';
 import { mergeMemberFunctions, functionNames } from '../../lib/agent-set-functions.js';
 import { assertAgentsNotWired, WiredListenerError } from '../../lib/deployment-guard.js';
-import { agentSnapshot, agentChangedSince, raiseVersion } from '../../lib/edit-versions.js';
+import {
+  agentSnapshot,
+  agentChangedSince,
+  raiseVersion,
+  assertVersionsReady,
+  assertMemberVersions,
+  VersionConflictError,
+  VersionsNotReadyError
+} from '../../lib/edit-versions.js';
 import { presentAttributes } from '../../lib/schema-guards.js';
 
 let log;
@@ -233,8 +241,13 @@ export async function reconcileMembers({ set, byLabel, existing = [], user, tran
  * is locked first, so writes to one set run one at a time. The set's version
  * goes up once if anything changed. Returns null when the set is not found,
  * else the set rendered inside the transaction.
+ *
+ * A write may name the versions it started from: `baseVersion` for the whole
+ * set, or `memberVersions` (label to version) for the members it changes or
+ * removes. A stale one throws VersionConflictError and nothing is written.
  */
-export async function writeSet({ setId, user, name, description, byLabel, patch = false, removeLabels = [] }) {
+export async function writeSet({ setId, user, name, description, byLabel, patch = false, removeLabels = [], baseVersion, memberVersions }) {
+  assertVersionsReady(baseVersion, memberVersions);
   return AgentSet.sequelize.transaction(async (transaction) => {
     const set = await AgentSet.findOne({
       where: { id: setId, ...scopeWhereForUser(user) },
@@ -244,7 +257,13 @@ export async function writeSet({ setId, user, name, description, byLabel, patch 
     if (!set) {
       return null;
     }
+    if (baseVersion !== undefined && set.version !== baseVersion) {
+      throw new VersionConflictError({ subject: 'agent set', baseVersion, currentVersion: set.version });
+    }
     const existing = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
+    if (memberVersions) {
+      assertMemberVersions(existing, [...byLabel.keys(), ...removeLabels], memberVersions);
+    }
     set.set({
       ...(name !== undefined && { name }),
       ...(description !== undefined && { description })
@@ -259,6 +278,9 @@ export async function writeSet({ setId, user, name, description, byLabel, patch 
 }
 
 export function sendAgentSetError(req, res, err) {
+  if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError) {
+    return res.status(err.status).send(err.body);
+  }
   if (err instanceof AgentSetValidationError) {
     return res.status(400).send({ message: err.message });
   }

@@ -4,6 +4,7 @@ import { validateSetLabels } from '../../../lib/agent-set-labels.js';
 import { renderSet, sendAgentSetError, writeSet } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import { assertAgentsNotWired, WiredListenerError } from '../../../lib/deployment-guard.js';
+import { assertVersionsReady, VersionConflictError, VersionsNotReadyError } from '../../../lib/edit-versions.js';
 
 let log;
 
@@ -24,6 +25,19 @@ const agentSetIdParameter = {
   schema: {
     type: 'string',
     format: 'uuid'
+  }
+};
+
+const versionErrorResponses = {
+  409: {
+    description: `\`version_conflict\`: \`baseVersion\` is not the set's current version, so nothing was written.
+                  Otherwise a member removed by this request still has a phone number or SIP registration listening
+                  on it: undeploy first.`,
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/VersionConflict' } } }
+  },
+  503: {
+    description: '`versions_not_ready`: `baseVersion` was given, and the database lacks the upgrade that adds versions.',
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
   }
 };
 
@@ -75,16 +89,19 @@ agentSetGet.apiDoc = {
 const agentSetUpdate = async (req, res) => {
   if (!requirePermission(res, 'agentSet', 'update')) return;
   const { agentSetId } = req.params;
-  const { name, description, agents } = req.body;
+  const { name, description, agents, baseVersion } = req.body;
   const user = res.locals.user;
 
   try {
     const byLabel = validateSetLabels(agents);
-    const written = await writeSet({ setId: agentSetId, user, name, description, byLabel });
+    const written = await writeSet({ setId: agentSetId, user, name, description, byLabel, baseVersion });
     if (!written) {
       return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
     }
     log.info({ setId: agentSetId, labels: [...byLabel.keys()] }, 'agent set updated');
+    if (baseVersion === undefined) {
+      log.info({ agentSetId, operation: 'updateAgentSet' }, 'agent set written with no baseVersion');
+    }
     res.send(written.set);
   }
   catch (err) {
@@ -105,7 +122,10 @@ agentSetUpdate.apiDoc = {
                 name listed in the member's \`removeFunctions\` deletes it, but omission alone never strips a
                 keyed function. Documents written before such wiring therefore round-trip safely. The one
                 exception is a member whose in-set \`delegate\` target declares a function of the same name:
-                the member's omitted copy is dropped, because the delegate's copy is the one called.`,
+                the member's omitted copy is dropped, because the delegate's copy is the one called.
+                Send \`baseVersion\`, the set's \`version\` from the read the document was built from: when the set
+                has changed since, the write is refused with 409 \`version_conflict\` and nothing is written. A
+                write with no \`baseVersion\` is applied over whatever is there.`,
   operationId: 'updateAgentSet',
   tags: ["Agent Sets"],
   parameters: [agentSetIdParameter],
@@ -129,16 +149,7 @@ agentSetUpdate.apiDoc = {
         }
       }
     },
-    409: {
-      description: 'A member removed by this document still has a phone number or SIP registration listening on it — undeploy first.',
-      content: {
-        'application/json': {
-          schema: {
-            $ref: '#/components/schemas/Error'
-          }
-        }
-      }
-    },
+    ...versionErrorResponses,
     default: {
       description: 'An error occurred',
       content: {
@@ -155,24 +166,41 @@ agentSetUpdate.apiDoc = {
 const agentSetDelete = async (req, res) => {
   if (!requirePermission(res, 'agentSet', 'delete')) return;
   const { agentSetId } = req.params;
+  const baseVersion = req.query?.baseVersion === undefined ? undefined : Number(req.query.baseVersion);
   try {
-    const set = await AgentSet.findOne({ where: { id: agentSetId, ...scopeWhereForUser(res.locals.user) } });
-    if (!set) {
-      return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
-    }
-    await AgentSet.sequelize.transaction(async (transaction) => {
+    assertVersionsReady(baseVersion);
+    const deleted = await AgentSet.sequelize.transaction(async (transaction) => {
+      const set = await AgentSet.findOne({
+        where: { id: agentSetId, ...scopeWhereForUser(res.locals.user) },
+        transaction,
+        lock: transaction.LOCK.UPDATE
+      });
+      if (!set) return false;
+      if (baseVersion !== undefined && set.version !== baseVersion) {
+        throw new VersionConflictError({ subject: 'agent set', baseVersion, currentVersion: set.version });
+      }
       const members = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
       // Fail closed: never cascade a live number/registration away with the set.
       await assertAgentsNotWired(members, { transaction });
       await Agent.destroy({ where: { agentSetId: set.id }, transaction });
       await set.destroy({ transaction });
+      return true;
     });
+    if (!deleted) {
+      return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
+    }
     log.info({ setId: agentSetId }, 'agent set deleted');
+    if (baseVersion === undefined) {
+      log.info({ agentSetId, operation: 'deleteAgentSet' }, 'agent set written with no baseVersion');
+    }
     res.status(200).send();
   }
   catch (err) {
     if (err instanceof WiredListenerError) {
       return res.status(err.status).send({ message: err.message });
+    }
+    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError) {
+      return res.status(err.status).send(err.body);
     }
     req.log.error(err, 'deleting agent set');
     res.status(500).send({ message: err.message });
@@ -183,21 +211,29 @@ agentSetDelete.apiDoc = {
   summary: 'Deletes an agent set and all of its member agents.',
   operationId: 'deleteAgentSet',
   tags: ["Agent Sets"],
-  parameters: [agentSetIdParameter],
+  parameters: [agentSetIdParameter, {
+    description: 'The set\'s `version` from the caller\'s last read. When the set has changed since, nothing is deleted.',
+    in: 'query',
+    name: 'baseVersion',
+    required: false,
+    schema: { type: 'integer', minimum: 1 }
+  }],
   responses: {
     200: {
       description: 'Deleted agent set.',
     },
     409: {
-      description: 'A member still has a phone number or SIP registration listening on it — undeploy first.',
+      description: `\`version_conflict\`: \`baseVersion\` is not the set's current version, so nothing was deleted.
+                    Otherwise a member still has a phone number or SIP registration listening on it: undeploy first.`,
       content: {
         'application/json': {
           schema: {
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/VersionConflict'
           }
         }
       }
     },
+    503: versionErrorResponses[503],
     default: {
       description: 'An error occurred',
       content: {

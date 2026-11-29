@@ -296,6 +296,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AgentSetMemberInput"
+        baseVersion:
+          allOf:
+            - $ref: "#/components/schemas/BaseVersion"
+          description: |-
+            PUT only: the set's `version` from the read this document was built from. When the set has
+            changed since, the write is refused with 409 `version_conflict`. Ignored on create.
     AgentSet:
       type: object
       description: An agent set with its full member agent definitions (member `keys` are never returned).
@@ -370,6 +376,51 @@ components:
         its description, its members or any member. Absent until the server's database has been
         upgraded with `tools/agent-admin.js upgrade-db`.
       example: 3
+    BaseVersion:
+      type: integer
+      minimum: 1
+      description: |-
+        The `version` the caller read before making its change. When the agent or set now has a
+        different version, someone else has written it since: the write is refused with 409
+        `version_conflict` and nothing is written. Read it again, make the change on what is there
+        now, and retry with the new version. A write with no `baseVersion` is applied over whatever
+        is there. Before the database upgrade that adds versions, a write that sends one is refused
+        with 503 `versions_not_ready`.
+      example: 3
+    VersionConflict:
+      description: |-
+        The answer to a write that was refused because its `baseVersion` is stale (`code` is
+        `version_conflict`), or to a request refused for another conflict (no `code`, or another one).
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            baseVersion:
+              type: integer
+              description: The version the write named.
+            currentVersion:
+              type: integer
+              description: The version there now.
+            changed:
+              type: array
+              description: The agents whose version differs from the one the write named.
+              items:
+                type: object
+                properties:
+                  agentId:
+                    type: string
+                    format: uuid
+                  label:
+                    type: string
+                    nullable: true
+          example:
+            code: version_conflict
+            message: The agent changed after you read it. Read it again and retry.
+            baseVersion: 3
+            currentVersion: 4
+            changed:
+              - agentId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                label: billing
     AgentListItem:
       type: object
       description: |-

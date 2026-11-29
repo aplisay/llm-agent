@@ -14,7 +14,14 @@ import { errorBody } from '../../../lib/error-answers.js';
 import { isBuiltinAgentId, renderBuiltinAgent } from '../../../lib/builtin-agents.js';
 import { isModelAllowed } from '../../../lib/auth/model-access.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
-import { agentSnapshot, agentChangedSince, raiseVersion } from '../../../lib/edit-versions.js';
+import {
+  agentSnapshot,
+  agentChangedSince,
+  raiseVersion,
+  assertVersionsReady,
+  VersionConflictError,
+  VersionsNotReadyError,
+} from '../../../lib/edit-versions.js';
 
 let log;
 
@@ -51,6 +58,26 @@ async function readForWrite(where, transaction) {
   const agent = await Agent.findOne({ where, transaction, ...(!set && { lock: transaction.LOCK.UPDATE }) });
   return { agent, set };
 }
+
+function assertBase(agent, baseVersion) {
+  if (baseVersion !== undefined && agent.version !== baseVersion) {
+    throw new VersionConflictError({
+      subject: 'agent', baseVersion, currentVersion: agent.version, changed: [{ agentId: agent.id, label: agent.label ?? null }],
+    });
+  }
+}
+
+const versionResponses = (verb) => ({
+  409: {
+    description: `\`version_conflict\`: \`baseVersion\` is not the agent's current version, so nothing was ${verb}.${verb === 'deleted'
+      ? ' Otherwise the agent still has a phone number or SIP registration listening on it: undeploy first.' : ''}`,
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/VersionConflict' } } }
+  },
+  503: {
+    description: '`versions_not_ready`: `baseVersion` was given, and the database lacks the upgrade that adds versions.',
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
+  }
+});
 
 const agentGet = async (req, res) => {
   let { agentId } = req.params;
@@ -203,7 +230,7 @@ agentGet.apiDoc = {
 };
 
 const agentUpdate = async (req, res) => {
-  let { name, description, prompt, promptMetadata, options, functions, mcpServers, keys, modelName, type } = req.body;
+  let { name, description, prompt, promptMetadata, options, functions, mcpServers, keys, modelName, type, baseVersion } = req.body;
   let { agentId } = req.params;
 
   if (isBuiltinAgentId(agentId)) {
@@ -217,6 +244,7 @@ const agentUpdate = async (req, res) => {
     return res.status(403).json({ message: 'model_not_permitted', detail: `Model ${modelName} is not permitted for your account.` });
   }
   try {
+    assertVersionsReady(baseVersion);
     let agent = await Agent.findOne({ where: agentWhere(req, res) });
     if (!agent) {
       throw new Error(`Agent with ID ${agentId} not found`);
@@ -244,6 +272,7 @@ const agentUpdate = async (req, res) => {
     const saved = await Agent.sequelize.transaction(async (transaction) => {
       const { agent: current, set } = await readForWrite(agentWhere(req, res), transaction);
       if (!current) return null;
+      assertBase(current, baseVersion);
       const before = agentSnapshot(current);
       current.set(values);
       const changed = agentChangedSince(current, before);
@@ -259,9 +288,15 @@ const agentUpdate = async (req, res) => {
       throw new Error(`Agent with ID ${agentId} not found`);
     }
     req.log.info({ ...saved.dataValues, keys: undefined }, 'Agent updated');
+    if (baseVersion === undefined && saved.agentSetId) {
+      log.info({ agentSetId: saved.agentSetId, agentId, operation: 'updateAgent' }, 'agent set written with no baseVersion');
+    }
     res.send({ ...saved.dataValues, keys: undefined });
   }
   catch (err) {
+    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError) {
+      return res.status(err.status).send(err.body);
+    }
     req.log.error(err);
     if (err instanceof AgentSetValidationError) {
       return res.status(400).send({ message: err.message });
@@ -273,7 +308,10 @@ const agentUpdate = async (req, res) => {
 };
 agentUpdate.apiDoc = {
   summary: 'Updates an existing agent',
-  description: `All fields on an agent, except for the \`id\` may be mutated using this method.`,
+  description: `All fields on an agent, except for the \`id\` may be mutated using this method.
+                Send \`baseVersion\`, the agent's \`version\` from the read the change was made on: when the agent
+                has changed since, the write is refused with 409 \`version_conflict\` and nothing is written. A
+                write with no \`baseVersion\` is applied over whatever is there.`,
   operationId: 'updateAgent',
   tags: ["Agent"],
   parameters: [
@@ -321,6 +359,9 @@ agentUpdate.apiDoc = {
             },
             keys: {
               $ref: '#/components/schemas/Keys'
+            },
+            baseVersion: {
+              $ref: '#/components/schemas/BaseVersion'
             }
           },
           required: [],
@@ -377,6 +418,7 @@ agentUpdate.apiDoc = {
         }
       }
     },
+    ...versionResponses('written'),
     default: {
       description: 'An error occurred',
       content: {
@@ -399,10 +441,15 @@ const agentDelete = async (req, res) => {
   }
   if (!requirePermission(res, 'agent', 'delete')) return;
   req.log.info({ id: agentId }, 'Agent delete called');
+  const baseVersion = req.query?.baseVersion === undefined ? undefined : Number(req.query.baseVersion);
   try {
+    assertVersionsReady(baseVersion);
+    let agentSetId = null;
     const deleted = await Agent.sequelize.transaction(async (transaction) => {
       const { agent, set } = await readForWrite(agentWhere(req, res), transaction);
       if (!agent) return false;
+      assertBase(agent, baseVersion);
+      agentSetId = agent.agentSetId;
       // Fail closed: an agent still answering a number/registration must be
       // undeployed before it can be deleted (cascade would silently disconnect).
       await assertAgentsNotWired([agent], { transaction });
@@ -416,11 +463,17 @@ const agentDelete = async (req, res) => {
     if (!deleted) {
       return res.status(404).send({ message: `Agent with ID ${agentId} not found` });
     }
+    if (baseVersion === undefined && agentSetId) {
+      log.info({ agentSetId, agentId, operation: 'deleteAgent' }, 'agent set written with no baseVersion');
+    }
     res.status(200).send();
   }
   catch (err) {
     if (err instanceof WiredListenerError) {
       return res.status(err.status).send({ message: err.message });
+    }
+    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError) {
+      return res.status(err.status).send(err.body);
     }
     res.status(404).send(errorBody(err, `Agent with ID ${agentId} not found`));
     req.log.error(err, 'deleting instance');
@@ -440,22 +493,20 @@ agentDelete.apiDoc = {
       schema: {
         type: 'string'
       }
+    },
+    {
+      description: 'The agent\'s `version` from the caller\'s last read. When the agent has changed since, nothing is deleted.',
+      in: 'query',
+      name: 'baseVersion',
+      required: false,
+      schema: { type: 'integer', minimum: 1 }
     }
   ],
   responses: {
     200: {
       description: 'Deleted Agent.',
     },
-    409: {
-      description: 'The agent still has a phone number or SIP registration listening on it — undeploy first.',
-      content: {
-        'application/json': {
-          schema: {
-            $ref: '#/components/schemas/Error'
-          }
-        }
-      }
-    },
+    ...versionResponses('deleted'),
     default: {
       description: 'An error occurred',
       content: {
