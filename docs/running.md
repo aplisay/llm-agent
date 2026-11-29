@@ -20,7 +20,7 @@ To run the whole stack in containers instead, with one command, see [self-hostin
 ## Install
 
 ```shell
-git clone https://github.com/aplisay/llm-agent.git && cd llm-agent
+git clone https://github.com/aplisay/aplisay.git llm-agent && cd llm-agent
 yarn install
 (cd agents/livekit && yarn install)   # the LiveKit worker is a TypeScript sub-project
 ```

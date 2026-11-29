@@ -14,7 +14,7 @@ free ports 4000, 7880, 7881, 7882/udp and 8080 on 127.0.0.1.
 ## Start
 
 ```shell
-git clone https://github.com/aplisay/llm-agent.git && cd llm-agent
+git clone https://github.com/aplisay/aplisay.git llm-agent && cd llm-agent
 scripts/compose-setup.sh
 docker compose up --build
 ```

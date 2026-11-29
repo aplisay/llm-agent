@@ -1,6 +1,6 @@
-![aplisay/llm-agent — open infrastructure for voice AI agents](docs/images/hero.png)
+![aplisay/aplisay — open infrastructure for voice AI agents](docs/images/hero.png)
 
-[![Licence: MIT](https://img.shields.io/github/license/aplisay/llm-agent)](LICENCE)
+[![Licence: MIT](https://img.shields.io/github/license/aplisay/aplisay)](LICENCE)
 [![API reference](https://img.shields.io/badge/API-OpenAPI%20reference-1b76bc)](https://llm.aplisay.com/api)
 [![Playground](https://img.shields.io/badge/try%20it-playground.aplisay.com-f7941e)](https://playground.aplisay.com)
 
@@ -48,7 +48,7 @@ The full picture — call lifecycle, scaling model, gateway options — is in th
 With Docker:
 
 ```shell
-git clone https://github.com/aplisay/llm-agent.git && cd llm-agent
+git clone https://github.com/aplisay/aplisay.git llm-agent && cd llm-agent
 scripts/compose-setup.sh       # writes .env with random secrets, prints your first API key
 docker compose up --build
 ```
