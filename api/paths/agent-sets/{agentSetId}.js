@@ -31,8 +31,9 @@ const agentSetIdParameter = {
 const versionErrorResponses = {
   409: {
     description: `\`version_conflict\`: \`baseVersion\` is not the set's current version, so nothing was written.
-                  Otherwise a member removed by this request still has a phone number or SIP registration listening
-                  on it: undeploy first.`,
+                  \`write_conflict\`: the agent set changed while this write was being checked, on each of three tries,
+                  so nothing was written: send it again. Otherwise a member removed by this request still has a phone
+                  number or SIP registration listening on it: undeploy first.`,
     content: { 'application/json': { schema: { $ref: '#/components/schemas/VersionConflict' } } }
   },
   503: {
@@ -169,6 +170,7 @@ const agentSetDelete = async (req, res) => {
   const baseVersion = req.query?.baseVersion === undefined ? undefined : Number(req.query.baseVersion);
   try {
     assertVersionsReady(baseVersion);
+    // The set row is locked before its members, in the same order as every other write to a set.
     const deleted = await AgentSet.sequelize.transaction(async (transaction) => {
       const set = await AgentSet.findOne({
         where: { id: agentSetId, ...scopeWhereForUser(res.locals.user) },

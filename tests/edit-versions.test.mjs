@@ -148,6 +148,24 @@ describe('edit versions', () => {
     expect(versionsOf(read)).toEqual({ billing: 1, orders: 1, reception: 1 });
   });
 
+  test('writing the same recording key again, in clear or as read back, raises nothing', async () => {
+    const created = await createTeam();
+    const billing = created.agents.find((a) => a.label === 'billing');
+    const recording = { options: { recording: { key: 'made-up-recording-key', url: 'gs://bucket/prefix' } } };
+    const first = await call(routes.putAgent, recording, { agentId: billing.id });
+    expect(first.body.version).toBe(2);
+    const again = await call(routes.putAgent, recording, { agentId: billing.id });
+    const andAgain = await call(routes.putAgent, recording, { agentId: billing.id });
+    expect([again.body.version, andAgain.body.version]).toEqual([2, 2]);
+    const readBack = await call(routes.getAgent, {}, { agentId: billing.id });
+    expect(readBack.body.options.recording.key).toMatch(/^enc:/);
+    const sentBack = await call(routes.putAgent, { options: readBack.body.options }, { agentId: billing.id });
+    expect(sentBack.body.version).toBe(2);
+    expect((await getSet(created.id)).version).toBe(2);
+    const changedKey = await call(routes.putAgent, { options: { recording: { key: 'another-key', url: 'gs://bucket/prefix' } } }, { agentId: billing.id });
+    expect(changedKey.body.version).toBe(3);
+  });
+
   test('a set write raises each changed member once and the set once, and leaves the rest', async () => {
     const created = await createTeam();
     const doc = teamDocument();
