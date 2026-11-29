@@ -1,6 +1,6 @@
 # Testing Rationalization
 
-This document explains the rationalized testing setup for the llm-agent project.
+This document explains the rationalized testing setup for the Aplisay server.
 
 ## Test Scripts
 

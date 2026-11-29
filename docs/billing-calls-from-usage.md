@@ -472,7 +472,7 @@ charged.
 4. Restart the API server.
 
 **Every call writes usage.** When call control ends a phone system call or an
-answered leg, llm-agent writes a row for it (`technology: pbx`, `provider:
+answered leg, the server writes a row for it (`technology: pbx`, `provider:
 pbx`, `detail` the call's model name, `unit: milliseconds`). A leg out to an
 outside number on a trunk flagged `chargeable` carries the destination charge
 from the card's `destination` line, as an agent's outside leg does. Every

@@ -4,9 +4,9 @@
 [![API reference](https://img.shields.io/badge/API-OpenAPI%20reference-1b76bc)](https://llm.aplisay.com/api)
 [![Playground](https://img.shields.io/badge/try%20it-playground.aplisay.com-f7941e)](https://playground.aplisay.com)
 
-**Open infrastructure for voice AI agents** — `llm-agent` is the MIT-licensed core of the [Aplisay](https://aplisay.com) platform.
+**Open infrastructure for voice AI agents.** This repository is the MIT-licensed core of the [Aplisay](https://aplisay.com) platform.
 
-Define an agent once, as a portable JSON document — prompt, model, voice, tools and call handling. `llm-agent` runs it on your choice of LLM, speech-to-speech or full STT → LLM → TTS pipeline, and puts it on a real phone call over SIP or in a browser over WebRTC. Change vendor by changing one field; the agent, and your data, stay yours.
+Define an agent once, as a portable JSON document — prompt, model, voice, tools and call handling. Aplisay runs it on your choice of LLM, speech-to-speech or full STT → LLM → TTS pipeline, and puts it on a real phone call over SIP or in a browser over WebRTC. Change vendor by changing one field; the agent, and your data, stay yours.
 
 This is not a demo framework: it is the code Aplisay operates in production, delivering well over 1,000 concurrent calls per agent and limited in practice only by LLM provider capacity. Run it yourself — locally, on Kubernetes or Cloud Run — or let us run it for you.
 
@@ -80,7 +80,7 @@ Client-side, [`@aplisay/react-widget`](https://www.npmjs.com/package/@aplisay/re
 | Topic | Doc |
 |---|---|
 | Self-hosting: quickstart, runtimes, telephony, upgrades, troubleshooting | [Self-hosting](docs/self-hosting/README.md) |
-| Run from source, configure, first call | [Running llm-agent](docs/running.md) |
+| Run from source, configure, first call | [Running Aplisay](docs/running.md) |
 | System design and scaling | [Architecture overview](docs/architecture.md) |
 | Transfers, handback, redirects | [Call transfers](docs/call-transfers.md) |
 | Recording and retrieval | [Call recording](docs/call-recording.md) |

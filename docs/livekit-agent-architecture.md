@@ -2,7 +2,7 @@
 
 ## 1. Overview and purpose
 
-This document describes the LiveKit-based voice agent integration in `llm-agent` so that an engineer can replicate equivalent functionality on another stack — Pipecat, Vocode, a self-hosted WebRTC + provider mux, or anything else. It is written for re-implementers, not for operators or for engineers extending the LiveKit handler in place.
+This document describes the LiveKit-based voice agent integration in the Aplisay server so that an engineer can replicate equivalent functionality on another stack — Pipecat, Vocode, a self-hosted WebRTC + provider mux, or anything else. It is written for re-implementers, not for operators or for engineers extending the LiveKit handler in place.
 
 ### Stance: contract over mechanism
 
@@ -10,7 +10,7 @@ The doc deliberately documents **functionality and contracts** rather than the L
 
 ### Architecture in one paragraph
 
-The integration spans two cooperating tiers: a **server-side handler** subclassing a shared base class and running inside the main `llm-agent` API server, and a **worker** process running the agent runtime. The server-side handler owns model and voice registries, in-band credentialed join, outbound origination, and concurrency reservation; the worker owns media handling, model and provider integration, tool dispatch, transfer state, recording, and logging. The two communicate via per-handler dispatch (chosen by the handler — LiveKit uses room metadata at dispatch time) and via REST callbacks the worker makes back to the `llm-agent` agent-db API.
+The integration spans two cooperating tiers: a **server-side handler** subclassing a shared base class and running inside the main Aplisay API server, and a **worker** process running the agent runtime. The server-side handler owns model and voice registries, in-band credentialed join, outbound origination, and concurrency reservation; the worker owns media handling, model and provider integration, tool dispatch, transfer state, recording, and logging. The two communicate via per-handler dispatch (chosen by the handler — LiveKit uses room metadata at dispatch time) and via REST callbacks the worker makes back to the server's agent-db API.
 
 ### Scope
 
@@ -28,7 +28,7 @@ Out of scope:
 
 ## 2. Process topology and dispatch
 
-The integration spans two cooperating tiers: a **server-side handler** running inside the `llm-agent` API server, and a **worker** running the agent runtime. Each tier has distinct responsibilities; the boundary between them is the REST callback contract (section 8) plus whatever per-handler dispatch the handler chooses internally.
+The integration spans two cooperating tiers: a **server-side handler** running inside the Aplisay API server, and a **worker** running the agent runtime. Each tier has distinct responsibilities; the boundary between them is the REST callback contract (section 8) plus whatever per-handler dispatch the handler chooses internally.
 
 ### 2.1 Server-side responsibilities
 
@@ -310,7 +310,7 @@ The mode fork is only about audio and LLM stage composition. Everything else is 
 - Tool surface and how tool calls are executed (section 5).
 - SIP and transfer behavior (section 6).
 - Call lifecycle and disconnect taxonomy (section 7).
-- REST callbacks back to `llm-agent` (section 8).
+- REST callbacks back to the Aplisay API server (section 8).
 - Recording and invocation logs (section 9).
 
 A re-implementer should design these contracts mode-blind.
@@ -628,7 +628,7 @@ A re-implementer must honor:
 
 ## 8. REST callback contract
 
-The worker calls back into the `llm-agent` REST server for all persistence and lookup operations. This section is a compact reference: each endpoint is listed by URL, purpose, when called, and any error or idempotency semantics specific to it. For exact request and response field shapes, consult [api/api-doc.yaml](api/api-doc.yaml) — that schema is authoritative and may evolve.
+The worker calls back into the Aplisay REST server for all persistence and lookup operations. This section is a compact reference: each endpoint is listed by URL, purpose, when called, and any error or idempotency semantics specific to it. For exact request and response field shapes, consult [api/api-doc.yaml](api/api-doc.yaml) — that schema is authoritative and may evolve.
 
 ### 8.1 Authentication and base URL
 

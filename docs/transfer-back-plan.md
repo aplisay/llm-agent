@@ -66,7 +66,7 @@ the transfer leg. Phase 0 below re-verifies the base on today's code.
 
 ## 3. Work packages
 
-### Workstream 1 — llm-agent API + pipecat worker
+### Workstream 1 — API server + pipecat worker
 
 **WP1.1 — Listener-level override (S/M).** Accept `bridgedTransferToAgent`,
 `bridgedTransferTranscribe`, `dtmfTimeout` in listener options; when present,

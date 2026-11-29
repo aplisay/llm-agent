@@ -90,7 +90,7 @@ serializer.
                     |   {session_id} WS     |
                     +-----------+-----------+
                                 |
-                                | HTTP to llm-agent
+                                | HTTP to the API server
                                 v
                           (api_client.*)
 ```
@@ -167,7 +167,7 @@ voiceblender emits it.
 
 ### Outbound
 
-1. `lib/handlers/pipecat.js` (llm-agent) POSTs `/dispatch` with kind
+1. `lib/handlers/pipecat.js` (API server) POSTs `/dispatch` with kind
    `outbound` to the worker.
 2. Worker calls `setup_outbound_call` → `gateway.originate(params)`.
 3. `originate()` POSTs `/v1/legs` to voiceblender with `to` (a routable

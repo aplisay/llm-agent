@@ -1,6 +1,6 @@
 # Architecture overview
 
-`llm-agent` separates a stateless **control plane** (the REST API server) from a horizontally scalable **realtime plane** (per-runtime workers that hold live conversations). Everything durable lives in PostgreSQL; every process can be replaced or scaled without draining state.
+The Aplisay server separates a stateless **control plane** (the REST API server) from a horizontally scalable **realtime plane** (per-runtime workers that hold live conversations). Everything durable lives in PostgreSQL; every process can be replaced or scaled without draining state.
 
 ## Concept
 
@@ -40,4 +40,4 @@ All request-path processes are stateless containers, so capacity is a replica co
 - [LiveKit agent architecture](livekit-agent-architecture.md) — the most detailed runtime write-up (worker lifecycle, SIP abstraction, realtime models)
 - [sipbridge integration](sipbridge-integration.md) and [Voiceblender integration](voiceblender-integration.md) — SIP ingress options for the Pipecat runtime
 - [LiveKit ⇄ Pipecat transfer parity](livekit-pipecat-transfer-parity.md) — feature parity between the two main runtimes
-- [Running llm-agent](running.md) — how to stand all of this up
+- [Running Aplisay](running.md) — how to stand all of this up
