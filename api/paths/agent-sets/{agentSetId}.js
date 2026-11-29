@@ -156,17 +156,24 @@ const agentSetDelete = async (req, res) => {
   if (!requirePermission(res, 'agentSet', 'delete')) return;
   const { agentSetId } = req.params;
   try {
-    const set = await AgentSet.findOne({ where: { id: agentSetId, ...scopeWhereForUser(res.locals.user) } });
-    if (!set) {
-      return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
-    }
-    await AgentSet.sequelize.transaction(async (transaction) => {
+    // The set row is locked before its members, in the same order as every other write to a set.
+    const deleted = await AgentSet.sequelize.transaction(async (transaction) => {
+      const set = await AgentSet.findOne({
+        where: { id: agentSetId, ...scopeWhereForUser(res.locals.user) },
+        transaction,
+        lock: transaction.LOCK.UPDATE
+      });
+      if (!set) return false;
       const members = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
       // Fail closed: never cascade a live number/registration away with the set.
       await assertAgentsNotWired(members, { transaction });
       await Agent.destroy({ where: { agentSetId: set.id }, transaction });
       await set.destroy({ transaction });
+      return true;
     });
+    if (!deleted) {
+      return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
+    }
     log.info({ setId: agentSetId }, 'agent set deleted');
     res.status(200).send();
   }
