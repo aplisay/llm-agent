@@ -5,7 +5,7 @@ import { renderSet, sendAgentSetError, writeSet } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import { assertAgentsNotWired, WiredListenerError } from '../../../lib/deployment-guard.js';
 import {
-  assertVersionsReady, deleteBase, BaseVersionError, VersionConflictError, VersionsNotReadyError
+  assertVersionsReady, deleteBase, logNoBase, BaseVersionError, VersionConflictError, VersionsNotReadyError
 } from '../../../lib/edit-versions.js';
 
 let log;
@@ -103,7 +103,7 @@ const agentSetUpdate = async (req, res) => {
     }
     log.info({ setId: agentSetId, labels: [...byLabel.keys()] }, 'agent set updated');
     if (baseVersion === undefined) {
-      log.info({ agentSetId, operation: 'updateAgentSet' }, 'agent set written with no baseVersion');
+      logNoBase(req.log, user, { agentSetId, operation: 'updateAgentSet' });
     }
     res.send(written.set);
   }
@@ -196,7 +196,7 @@ const agentSetDelete = async (req, res) => {
     }
     log.info({ setId: agentSetId }, 'agent set deleted');
     if (baseVersion === undefined) {
-      log.info({ agentSetId, operation: 'deleteAgentSet' }, 'agent set written with no baseVersion');
+      logNoBase(req.log, res.locals.user, { agentSetId, operation: 'deleteAgentSet' });
     }
     res.status(200).send();
   }

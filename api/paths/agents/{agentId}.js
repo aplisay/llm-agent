@@ -26,6 +26,7 @@ import {
   WriteRaceError,
   writeAfterChecks,
   deleteBase,
+  logNoBase,
   BaseVersionError,
 } from '../../../lib/edit-versions.js';
 
@@ -307,7 +308,7 @@ const agentUpdate = async (req, res) => {
     }
     req.log.info({ ...saved.dataValues, keys: undefined }, 'Agent updated');
     if (baseVersion === undefined && saved.agentSetId) {
-      log.info({ agentSetId: saved.agentSetId, agentId, operation: 'updateAgent' }, 'agent set written with no baseVersion');
+      logNoBase(req.log, res.locals.user, { agentSetId: saved.agentSetId, agentId, operation: 'updateAgent' });
     }
     res.send({ ...saved.dataValues, keys: undefined });
   }
@@ -487,7 +488,7 @@ const agentDelete = async (req, res) => {
       return res.status(404).send({ message: `Agent with ID ${agentId} not found` });
     }
     if (baseVersion === undefined && agentSetId) {
-      log.info({ agentSetId, agentId, operation: 'deleteAgent' }, 'agent set written with no baseVersion');
+      logNoBase(req.log, res.locals.user, { agentSetId, agentId, operation: 'deleteAgent' });
     }
     res.status(200).send();
   }
