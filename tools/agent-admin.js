@@ -21,7 +21,8 @@ const optionDefinitions = [
   { name: 'days', type: Number },
   { name: 'execute', type: Boolean },
   { name: 'limit', type: Number },
-  { name: 'file', alias: 'f', type: String }
+  { name: 'file', alias: 'f', type: String },
+  { name: 'includeNoMethod', type: Boolean }
 ];
 const options = commandLineArgs(optionDefinitions);
 const configArgs = options.path && { path: dir.resolve(process.cwd(), options.path) };
@@ -47,6 +48,7 @@ if (!command) {
   console.log(`Options: --limit <n> - purge-*: delete at most n items, oldest first`);
   console.log(`Options: --file <path> -f <path> - import-firebase-verified: the JSON user export to read`);
   console.log(`Options: --execute - import-firebase-verified, mark-firebase-verified: really write; without it the command only reports`);
+  console.log(`Options: --includeNoMethod - mark-firebase-verified: also rows with no signup_method (made before the column existed)`);
 
   exit(1);
 }
@@ -253,7 +255,7 @@ async function main() {
 
       case 'mark-firebase-verified': {
         const { markFirebaseVerified } = await import('../lib/account-move.js');
-        const report = await markFirebaseVerified(User.sequelize, { execute: !!options.execute });
+        const report = await markFirebaseVerified(User.sequelize, { execute: !!options.execute, includeNoMethod: !!options.includeNoMethod });
         console.log(`mark-firebase-verified: ${options.execute ? 'EXECUTED' : 'DRY RUN, nothing written (add --execute to write)'}`);
         console.log(JSON.stringify(report, null, 2));
         break;

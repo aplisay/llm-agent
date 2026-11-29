@@ -227,6 +227,14 @@ describe('mark-firebase-verified', () => {
     expect((await markFirebaseVerified(sequelize)).toSet).toBe(0);
   });
 
+  it('includes rows with no signup_method only when asked', async () => {
+    const report = await markFirebaseVerified(sequelize, { execute: true, includeNoMethod: true });
+    expect(report.set).toBeGreaterThanOrEqual(1);
+    expect((await emailOf('mfv-legacy')).email_verified).toBe(true);
+    expect((await emailOf('mfv-false')).email_verified).toBe(false);
+    expect((await emailOf('mfv-ba')).email_verified).toBeNull();
+  });
+
   it('runs from the command line as a dry run unless told to write', async () => {
     const { code, stdout } = await run('mark-firebase-verified');
     expect(code).toBe(0);
