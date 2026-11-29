@@ -235,6 +235,88 @@ agent; `subagent` must target a `text` agent; static UUID targets are checked
 for existence and tenancy at create/update time (this applies to plain
 `POST /agents` too).
 
+### Versions: writes from more than one place
+
+A set can be written from more than one place at once: two browser tabs, a
+page and the set builder, or an editor and a script. Each write replaces whole
+fields. Without a check, the last write wins and does not know what it
+replaced.
+
+Every agent and every set has a `version`:
+
+* An agent's version goes up when a write changes what the agent stores. A
+  write that changes nothing, or changes only `keys`, leaves it as it is.
+* A set's version goes up once for each write that changes its name, its
+  description, its members or any member.
+* `GET /agent-sets`, `GET /agent-sets/{id}`, `GET /agents/{id}` and the
+  answers to writes return them.
+
+A write names the version it started from as `baseVersion`:
+
+| Write | `baseVersion` in | Compared with |
+|---|---|---|
+| `PUT /agents/{id}` | the body | the agent's version |
+| `PUT /agent-sets/{id}` | the body | the set's version |
+| `DELETE /agents/{id}` | the query | the agent's version |
+| `DELETE /agent-sets/{id}` | the query | the set's version |
+
+When the agent or set has changed since, the write answers 409 and nothing is
+written:
+
+```json
+{
+  "code": "version_conflict",
+  "message": "The agent changed after you read it. Read it again and retry.",
+  "baseVersion": 3,
+  "currentVersion": 4,
+  "changed": [{ "agentId": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "label": "billing" }]
+}
+```
+
+Read it again, make the change on what is there now, and send it with the new
+version. For a set, `changed` is left out: a set's version does not say which
+members moved.
+
+* Writes to different members, each sent with that member's own version by
+  `PUT /agents/{id}`, do not refuse each other.
+* Two writes to the same member from the same read: the second is refused,
+  even when the two change different fields. A prompt often names the member's
+  functions, so a change to one is checked against the other.
+* Of two writes sent at once with the same version, one is taken and one is
+  refused.
+
+A write with no `baseVersion` is applied over whatever is there, as before.
+For each such write to a set or one of its members, the server logs an info
+line, `agent set written with no baseVersion`, with the set, the agent and the
+operation.
+
+Versions need the schema 84 upgrade (`tools/agent-admin.js upgrade-db`, see
+[upgrading](self-hosting/upgrading.md)), then a restart. Until then reads
+carry no `version`, writes raise nothing, and a write that sends `baseVersion`
+answers 503 `versions_not_ready`.
+
+#### The set builder
+
+The set builder checks its own saves the same way. The model never sees a
+version: its chat session keeps them.
+
+* The session starts from the versions in the `set` the chat is opened with
+  (`POST /agents/{agentId}/chat`). Pass the set as `GET /agent-sets/{id}`
+  returns it. A session opened with a set that has no versions saves
+  unchecked, as before.
+* `patch_agent_set` checks only the members it changes or removes. A member it
+  adds must not exist yet. `update_agent_set` checks the set's version.
+* After its own save, the session takes the new versions of the members it
+  wrote. It takes the set's new version only when no other write came between.
+  After `create_agent_set` or `update_agent_set` it takes them all.
+* A refused save writes nothing. The model is given the team as it is now and
+  asked to make its change again on top of it, and the session sends a `set`
+  frame with that team.
+* A second refusal in one turn, or a refusal when no client is attached (the
+  page has closed the chat), stops saving for the rest of the turn. The model
+  is told to tell the user which changes it could not save. The next turn can
+  save again.
+
 ## 3. Text subagents (`type: "text"`, `subagent` and `result` builtins)
 
 A new agent type for headless work:
@@ -317,3 +399,5 @@ set document:
 * Function definitions: new builtin platforms `transfer_agent`, `subagent`,
   `result` (OpenAPI `Functions` schema updated); `fromLabel` annotation on
   fixed-up `agent` parameters.
+* `agent_sets.version` and `agents.version` (integer, default 1): schema
+  version 84. It waits for `upgrade-db`.
