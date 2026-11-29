@@ -138,6 +138,10 @@ function loadFirebase(logger) {
   return firebaseLoading;
 }
 
+// Firebase users seen by this process, so each is logged once. The log shows
+// when nobody signs in through Firebase any more.
+const firebaseUsersSeen = new Set();
+
 function init(app, logger) {
 
   // Install a route that looks for an access token and tries to work out what sort of token it is
@@ -326,6 +330,10 @@ function init(app, logger) {
               req.log.debug({ user, token }, 'firebase auth');
               if (user) {
                 res.locals.user = await User.import({ ...user, id: user.user_id });
+                if (!firebaseUsersSeen.has(user.user_id)) {
+                  firebaseUsersSeen.add(user.user_id);
+                  logger.info({ userId: user.user_id }, 'firebase sign-in used');
+                }
                 await attachRbac(res.locals.user);
                 res.locals.user.sql = { where: scopeWhereForUser(res.locals.user) };
                 if (!gateAccount(res)) return;   // suspended user or inactive org => 403
