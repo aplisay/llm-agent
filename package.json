@@ -1,7 +1,16 @@
 {
-  "name": "llm-agent",
-  "version": "0.9.1",
+  "name": "aplisay",
+  "version": "0.9.60",
+  "private": true,
   "description": "Omni provider voice agent",
+  "homepage": "https://aplisay.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aplisay/aplisay.git"
+  },
+  "bugs": {
+    "url": "https://github.com/aplisay/aplisay/issues"
+  },
   "type": "module",
   "main": "index.mjs",
   "packageManager": "yarn@1.22.22",
