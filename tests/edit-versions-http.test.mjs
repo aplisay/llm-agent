@@ -75,6 +75,8 @@ describe('baseVersion over HTTP', () => {
     const staleSet = await api('put', `/agent-sets/${set.id}`).send({ agents: [member('four')], baseVersion: 1 });
     expect([staleSet.status, staleSet.body.code, staleSet.body.currentVersion]).toEqual([409, 'version_conflict', 2]);
 
+    expect((await api('delete', `/agents/${agentId}`).send({ baseVersion: 1 })).status).toBe(400);
+    expect((await api('delete', `/agent-sets/${set.id}`).send({ baseVersion: 2 })).status).toBe(400);
     expect((await api('delete', `/agents/${agentId}?baseVersion=x`)).status).toBe(400);
     expect((await api('delete', `/agents/${agentId}?baseVersion=1`)).status).toBe(409);
     expect((await api('delete', `/agent-sets/${set.id}?baseVersion=1`)).status).toBe(409);

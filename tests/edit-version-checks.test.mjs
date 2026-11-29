@@ -272,6 +272,17 @@ describe('edit version checks', () => {
     expect(deleted.statusCode).toBe(200);
   });
 
+  test('a delete with baseVersion in its body is refused with 400 and deletes nothing', async () => {
+    const read = await createTeam();
+    const orders = memberOf(read, 'orders');
+    const agentRes = await call(routes.deleteAgent, { baseVersion: 99 }, { agentId: orders.id });
+    expect([agentRes.statusCode, agentRes.body]).toEqual([400, { message: 'A delete takes baseVersion in the query string, not in the body.' }]);
+    const setRes = await call(routes.deleteSet, { baseVersion: 99 }, { agentSetId: read.id });
+    expect(setRes.statusCode).toBe(400);
+    const after = await getSet(read.id);
+    expect(memberOf(after, 'orders')).toBeDefined();
+  });
+
   describe('a write that names the versions of the members it changes', () => {
     const byLabel = (doc) => new Map(doc.map((m) => [m.label, m]));
 

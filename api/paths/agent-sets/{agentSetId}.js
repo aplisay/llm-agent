@@ -4,7 +4,9 @@ import { validateSetLabels } from '../../../lib/agent-set-labels.js';
 import { renderSet, sendAgentSetError, writeSet } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import { assertAgentsNotWired, WiredListenerError } from '../../../lib/deployment-guard.js';
-import { assertVersionsReady, VersionConflictError, VersionsNotReadyError } from '../../../lib/edit-versions.js';
+import {
+  assertVersionsReady, deleteBase, BaseVersionError, VersionConflictError, VersionsNotReadyError
+} from '../../../lib/edit-versions.js';
 
 let log;
 
@@ -167,8 +169,9 @@ agentSetUpdate.apiDoc = {
 const agentSetDelete = async (req, res) => {
   if (!requirePermission(res, 'agentSet', 'delete')) return;
   const { agentSetId } = req.params;
-  const baseVersion = req.query?.baseVersion === undefined ? undefined : Number(req.query.baseVersion);
+  let baseVersion;
   try {
+    baseVersion = deleteBase(req);
     assertVersionsReady(baseVersion);
     // The set row is locked before its members, in the same order as every other write to a set.
     const deleted = await AgentSet.sequelize.transaction(async (transaction) => {
@@ -201,7 +204,7 @@ const agentSetDelete = async (req, res) => {
     if (err instanceof WiredListenerError) {
       return res.status(err.status).send({ message: err.message });
     }
-    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError) {
+    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError || err instanceof BaseVersionError) {
       return res.status(err.status).send(err.body);
     }
     req.log.error(err, 'deleting agent set');
@@ -214,7 +217,7 @@ agentSetDelete.apiDoc = {
   operationId: 'deleteAgentSet',
   tags: ["Agent Sets"],
   parameters: [agentSetIdParameter, {
-    description: 'The set\'s `version` from the caller\'s last read. When the set has changed since, nothing is deleted.',
+    description: 'The set\'s `version` from the caller\'s last read. When the set has changed since, nothing is deleted. Send it here: a delete whose body carries `baseVersion` answers 400.',
     in: 'query',
     name: 'baseVersion',
     required: false,

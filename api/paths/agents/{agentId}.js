@@ -25,6 +25,8 @@ import {
   RowsChanged,
   WriteRaceError,
   writeAfterChecks,
+  deleteBase,
+  BaseVersionError,
 } from '../../../lib/edit-versions.js';
 
 let log;
@@ -457,8 +459,8 @@ const agentDelete = async (req, res) => {
   }
   if (!requirePermission(res, 'agent', 'delete')) return;
   req.log.info({ id: agentId }, 'Agent delete called');
-  const baseVersion = req.query?.baseVersion === undefined ? undefined : Number(req.query.baseVersion);
   try {
+    const baseVersion = deleteBase(req);
     assertVersionsReady(baseVersion);
     let agentSetId = null;
     const deleted = await writeAfterChecks('agent', async () => {
@@ -493,7 +495,8 @@ const agentDelete = async (req, res) => {
     if (err instanceof WiredListenerError) {
       return res.status(err.status).send({ message: err.message });
     }
-    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError || err instanceof WriteRaceError) {
+    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError || err instanceof WriteRaceError
+      || err instanceof BaseVersionError) {
       return res.status(err.status).send(err.body);
     }
     res.status(404).send(errorBody(err, `Agent with ID ${agentId} not found`));
@@ -516,7 +519,7 @@ agentDelete.apiDoc = {
       }
     },
     {
-      description: 'The agent\'s `version` from the caller\'s last read. When the agent has changed since, nothing is deleted.',
+      description: 'The agent\'s `version` from the caller\'s last read. When the agent has changed since, nothing is deleted. Send it here: a delete whose body carries `baseVersion` answers 400.',
       in: 'query',
       name: 'baseVersion',
       required: false,
