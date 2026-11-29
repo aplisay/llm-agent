@@ -213,28 +213,68 @@ describe('builder saves checked against the session\'s versions', () => {
     expect(s.bases.members.billing).toBe(3);
   });
 
-  test('a second refusal in one turn stops saving for the rest of the turn; the next turn saves again', async () => {
+  test('two refusals in one turn stop saving; in the next turn a save from the model\'s memory is refused once, and the link stays', async () => {
     const read = await createTeam();
     const s = await session(read, { attached: true });
-    await call(routes.putAgent, { prompt: 'Changed elsewhere once.' }, { agentId: memberOf(read, 'billing').id });
+    await call(routes.putAgent, { prompt: 'Changed elsewhere.' }, { agentId: memberOf(read, 'billing').id });
 
+    let shown;
     const { results } = await turn(s, [
       save('patch_agent_set', { id: read.id, agents: [{ label: 'billing', prompt: 'Mine.' }] }),
       async () => {
-        await call(routes.putAgent, { prompt: 'Changed elsewhere twice.' }, { agentId: memberOf(read, 'billing').id });
-        return save('patch_agent_set', { id: read.id, agents: [{ label: 'billing', prompt: 'Mine.' }] });
+        shown = s.llm.results[0].team;
+        await saveLink(await getSet(read.id), 'billing', 'reception');
+        return save('patch_agent_set', { id: read.id, agents: [{ label: 'billing', prompt: 'Mine.', functions: memberOf(shown, 'billing').functions }] });
       },
       save('patch_agent_set', { id: read.id, agents: [{ label: 'orders', prompt: 'Orders, mine.' }] }),
     ]);
-
     expect(results.map((r) => r.error)).toEqual([REFUSED, STOPPED, STOPPED]);
-    const after = await getSet(read.id);
-    expect(memberOf(after, 'billing').prompt).toBe('Changed elsewhere twice.');
-    expect(memberOf(after, 'orders').prompt).toBe('You are the orders agent.');
+    expect(namesOf(memberOf(await getSet(read.id), 'billing').functions)).toEqual(['to_orders', 'to_reception']);
+    expect(memberOf(await getSet(read.id), 'orders').prompt).toBe('You are the orders agent.');
 
-    const next = await turn(s, [save('patch_agent_set', { id: read.id, agents: [{ label: 'orders', prompt: 'Orders, mine.' }] })]);
+    // The model sends billing as it last saw it, with no link: refused, with the team that has the link.
+    let team;
+    const next = await turn(s, [
+      save('patch_agent_set', { id: read.id, agents: [{ label: 'orders', prompt: 'Orders, mine.' }] }),
+      save('patch_agent_set', { id: read.id, agents: [{ label: 'billing', prompt: 'Mine.', functions: memberOf(shown, 'billing').functions }] }),
+      () => {
+        team = s.llm.results[1].team;
+        return save('patch_agent_set', { id: read.id, agents: [{ label: 'billing', prompt: 'Mine.', functions: memberOf(team, 'billing').functions }] });
+      },
+    ]);
     expect(next.results[0].saved).toBe(true);
-    expect(memberOf(await getSet(read.id), 'orders').prompt).toBe('Orders, mine.');
+    expect(next.results[1].error).toBe(REFUSED);
+    expect(namesOf(memberOf(team, 'billing').functions)).toEqual(['to_orders', 'to_reception']);
+    expect(next.results[2].saved).toBe(true);
+    const after = await getSet(read.id);
+    expect(memberOf(after, 'billing').prompt).toBe('Mine.');
+    expect(namesOf(memberOf(after, 'billing').functions)).toEqual(['to_orders', 'to_reception']);
+    expect(memberOf(after, 'orders').prompt).toBe('Orders, mine.');
+  });
+
+  test('a turn stopped while the client was away: when the page comes back, a save from the model\'s memory is refused once, and the link stays', async () => {
+    const read = await createTeam();
+    const s = await session(read, { attached: false });
+    await saveLink(read, 'billing', 'reception');
+    const old = { id: read.id, agents: [member('billing', { functions: [transfer('to_orders', 'orders')] })] };
+
+    const away = await turn(s, [save('patch_agent_set', old)]);
+    expect(away.results).toEqual([{ error: STOPPED }]);
+
+    s.connected = true;
+    let team;
+    const back = await turn(s, [
+      save('patch_agent_set', old),
+      () => {
+        team = s.llm.results[0].team;
+        return save('patch_agent_set', { id: read.id, agents: [{ label: 'billing', prompt: 'Back again.', functions: memberOf(team, 'billing').functions }] });
+      },
+    ]);
+    expect(back.results[0].error).toBe(REFUSED);
+    expect(back.results[1].saved).toBe(true);
+    const after = await getSet(read.id);
+    expect(memberOf(after, 'billing').prompt).toBe('Back again.');
+    expect(namesOf(memberOf(after, 'billing').functions)).toEqual(['to_orders', 'to_reception']);
   });
 
   test('the session\'s own saves do not refuse each other, and a write to another member does not refuse a patch', async () => {
