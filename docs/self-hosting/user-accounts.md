@@ -94,3 +94,27 @@ yarn start
   for administration. Give people accounts, or keys of their own.
 - Run `upgrade-db` again after an upgrade that moves the better-auth version.
   See [upgrading.md](upgrading.md).
+
+## Users from the old Firebase sign-in
+
+Older versions could sign people in through Firebase. Those users keep their
+`users` row, and their API keys stay tied to it. Each one moves the first time
+they sign in through better-auth:
+
+- With Google, when the address is verified both by Google and on their row,
+  better-auth links Google to the row.
+- With a password, they use "Forgot password" once. The new password is added
+  to the row.
+
+The id, organisation, role and keys do not change. To follow the move, or to
+help one person, use `node tools/agent-admin.js`:
+
+| Command | What it does |
+|---|---|
+| `auth-census` | Counts of Firebase-era users, their keys, and how many have moved. No addresses |
+| `identity-snapshot` | One line per user with the fields the move must not change, and a hash of their keys. Take one before and one after; they must be the same |
+| `import-firebase-verified --file <export.json> [--execute]` | Marks addresses verified where a `firebase auth:export --format=json` file says so and the address matches. Rows made by Firebase sign-ins before this version have no verified flag, which stops Google linking and password resets |
+| `set-user-email --userId <id> --email <address>` | Changes a person's address after you have checked who they are, and marks it verified |
+
+A Firebase-era row whose address is not verified gets no reset email. Check
+the person, then set `emailVerified: true` with `PATCH /api/users/{userId}`.
