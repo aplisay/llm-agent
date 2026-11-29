@@ -260,6 +260,11 @@ A write names the version it started from as `baseVersion`:
 | `DELETE /agents/{id}` | the query | the agent's version |
 | `DELETE /agent-sets/{id}` | the query | the set's version |
 
+A base is a whole number in plain digits. A delete takes it in the query
+string only: a delete whose body carries `baseVersion` answers 400. `POST
+/agents`, `POST /agent-sets`, `POST /agent-sets/from-agent` and `PUT
+/agents/{id}/keys` take no base.
+
 When the agent or set has changed since, the write answers 409 and nothing is
 written:
 
@@ -285,15 +290,28 @@ members moved.
 * Of two writes sent at once with the same version, one is taken and one is
   refused.
 
+A write checks the agents it will save before it locks anything, because a
+voice check can wait for a vendor's voice list. If the rows change between
+those checks and the write, it starts again. A write that loses that race
+three times answers 409 `write_conflict`, writes nothing, and can be sent
+again.
+
 A write with no `baseVersion` is applied over whatever is there, as before.
 For each such write to a set or one of its members, the server logs an info
-line, `agent set written with no baseVersion`, with the set, the agent and the
-operation.
+line, `agent set written with no baseVersion`, with the set, the agent, the
+operation and the caller's user and organisation.
 
 Versions need the schema 84 upgrade (`tools/agent-admin.js upgrade-db`, see
-[upgrading](self-hosting/upgrading.md)), then a restart. Until then reads
-carry no `version`, writes raise nothing, and a write that sends `baseVersion`
-answers 503 `versions_not_ready`.
+[upgrading](self-hosting/upgrading.md)). Until then reads carry no `version`,
+writes raise nothing, and a write that sends `baseVersion` answers 503
+`versions_not_ready`. A caller that meets that answer can send the write again
+with no base.
+
+Restart every API process straight after `upgrade-db`. A process that started
+before the upgrade does not know about the versions: it keeps taking writes,
+raises nothing, and answers 503 to a write that sends a base, until it
+restarts. Versions read before every process has restarted may miss changes
+made through a process that had not.
 
 #### The set builder
 
@@ -312,10 +330,15 @@ version: its chat session keeps them.
 * A refused save writes nothing. The model is given the team as it is now and
   asked to make its change again on top of it, and the session sends a `set`
   frame with that team.
-* A second refusal in one turn, or a refusal when no client is attached (the
-  page has closed the chat), stops saving for the rest of the turn. The model
-  is told to tell the user which changes it could not save. The next turn can
-  save again.
+* A second refusal in one turn, or a refusal when no client is attached,
+  stops saving for the rest of the turn. No client is attached when the page
+  has closed the chat, and also while a dropped connection is within its
+  re-attach time (15 minutes, `TEXT_CHAT_REATTACH_GRACE_MS`). The model is
+  told to tell the user which changes it could not save, and is not shown the
+  team, so the session keeps the versions it had.
+* The next turn can save again. Its first save of a member that changed
+  meanwhile is refused once, with the team, and the model makes its change on
+  that.
 
 ## 3. Text subagents (`type: "text"`, `subagent` and `result` builtins)
 
