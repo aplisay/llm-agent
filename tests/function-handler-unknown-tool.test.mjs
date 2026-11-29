@@ -35,8 +35,10 @@ describe('function handler: a call to a tool the agent does not have', () => {
     expect(unknown).toMatchObject({ id: 'a', name: 'search_docs', input: { query: 'transfers' } });
     expect(JSON.parse(unknown.result)).toEqual({ error: 'Tool "search_docs" is not available. Do not call it again.' });
     expect(unknown.error).toEqual({ message: 'Tool "search_docs" is not available. Do not call it again.' });
+    expect(unknown.unknownTool).toBe(true);
     expect(known).toMatchObject({ id: 'b', name: 'lookup', result: 'the answer to life is 42' });
     expect(known.error).toBeUndefined();
+    expect(known.unknownTool).toBeUndefined();
 
     // The unknown name is not written to metadata; the known call is.
     expect(Object.keys(metadata.toolsCalls)).toEqual(['lookup']);
@@ -55,6 +57,22 @@ describe('function handler: a call to a tool the agent does not have', () => {
     );
     expect(JSON.parse(function_results[0].result)).toEqual({ error: 'Tool "$TOOL_NAME" is not available. Do not call it again.' });
     expect(function_results[0].error).toBeDefined();
+    expect(function_results[0].unknownTool).toBe(true);
+  });
+
+  test('a failed builtin carries error, and is not marked as a call to an unknown tool', async () => {
+    const listVoices = {
+      name: 'list_voices',
+      implementation: 'builtin',
+      platform: 'list_voices',
+      input_schema: { type: 'object', properties: { modelName: { type: 'string' } } },
+    };
+    const { function_results } = await functionHandler(
+      [{ id: 'a', name: 'list_voices', input: {} }],
+      [listVoices], [], () => {}, {}, {},
+    );
+    expect(function_results[0].error).toEqual({ message: expect.stringMatching(/^list_voices requires a modelName/) });
+    expect(function_results[0].unknownTool).toBeUndefined();
   });
 });
 
