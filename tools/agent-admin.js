@@ -21,7 +21,8 @@ const optionDefinitions = [
   { name: 'days', type: Number },
   { name: 'execute', type: Boolean },
   { name: 'limit', type: Number },
-  { name: 'file', alias: 'f', type: String }
+  { name: 'file', alias: 'f', type: String },
+  { name: 'includeNoMethod', type: Boolean }
 ];
 const options = commandLineArgs(optionDefinitions);
 const configArgs = options.path && { path: dir.resolve(process.cwd(), options.path) };
@@ -33,7 +34,7 @@ let started;
 
 if (!command) {
   console.log(`Usage: ${process.argv[1]} --command <command> [options]`);
-  console.log(`Commands: add-org, usage, add-user, add-authkey, list-authkeys, delete-authkey, upgrade-db, normalise-orgs, purge-invocation-logs, purge-ultravox-calls, auth-census, identity-snapshot, set-user-email, import-firebase-verified`);
+  console.log(`Commands: add-org, usage, add-user, add-authkey, list-authkeys, delete-authkey, upgrade-db, normalise-orgs, purge-invocation-logs, purge-ultravox-calls, auth-census, identity-snapshot, set-user-email, import-firebase-verified, mark-firebase-verified`);
   console.log(`Options: --path <path> -p <path> - specify the path to the.env file`);
   console.log(`Options: --email <email> -e <email> - specify the email address`);
   console.log(`Options: --orgName <orgName> -o <orgName> - specify the organisation name`);
@@ -46,7 +47,8 @@ if (!command) {
   console.log(`Options: --execute - purge-*: really delete; without it the command only reports what it would delete`);
   console.log(`Options: --limit <n> - purge-*: delete at most n items, oldest first`);
   console.log(`Options: --file <path> -f <path> - import-firebase-verified: the JSON user export to read`);
-  console.log(`Options: --execute - import-firebase-verified: really write; without it the command only reports`);
+  console.log(`Options: --execute - import-firebase-verified, mark-firebase-verified: really write; without it the command only reports`);
+  console.log(`Options: --includeNoMethod - mark-firebase-verified: also rows with no signup_method (made before the column existed)`);
 
   exit(1);
 }
@@ -247,6 +249,14 @@ async function main() {
         const exported = JSON.parse(await readFile(options.file, 'utf8'));
         const report = await importFirebaseVerified(User.sequelize, exported, { execute: !!options.execute });
         console.log(`import-firebase-verified: ${options.execute ? 'EXECUTED' : 'DRY RUN, nothing written (add --execute to write)'}`);
+        console.log(JSON.stringify(report, null, 2));
+        break;
+      }
+
+      case 'mark-firebase-verified': {
+        const { markFirebaseVerified } = await import('../lib/account-move.js');
+        const report = await markFirebaseVerified(User.sequelize, { execute: !!options.execute, includeNoMethod: !!options.includeNoMethod });
+        console.log(`mark-firebase-verified: ${options.execute ? 'EXECUTED' : 'DRY RUN, nothing written (add --execute to write)'}`);
         console.log(JSON.stringify(report, null, 2));
         break;
       }
