@@ -21,6 +21,13 @@ import {
   assertVersionsReady,
   VersionConflictError,
   VersionsNotReadyError,
+  checkAsSave,
+  RowsChanged,
+  WriteRaceError,
+  writeAfterChecks,
+  deleteBase,
+  logNoBase,
+  BaseVersionError,
 } from '../../../lib/edit-versions.js';
 
 let log;
@@ -45,17 +52,18 @@ function agentWhere(req, res) {
 }
 
 /**
- * Read an agent for a write inside `transaction`. A set member's set row is
- * locked before the member is read, as every write to a set does, so writes to
- * one set run one at a time. A set-less agent's own row is locked.
+ * Read an agent for a write inside `transaction`, given the set an earlier read
+ * found it in. A member's set row is locked before the member is read, as every
+ * write to a set does, so writes to one set run one at a time. A set-less
+ * agent's own row is locked. FOR NO KEY UPDATE, so a new row that refers to the
+ * agent, such as a call, is not held up. The caller tries again when the agent
+ * is no longer in `agentSetId`.
  */
-async function readForWrite(where, transaction) {
-  const found = await Agent.findOne({ where, attributes: ['id', 'agentSetId'], transaction });
-  if (!found) return {};
-  const set = found.agentSetId
-    ? await AgentSet.findOne({ where: { id: found.agentSetId }, transaction, lock: transaction.LOCK.UPDATE })
+async function readForWrite(where, agentSetId, transaction) {
+  const set = agentSetId
+    ? await AgentSet.findOne({ where: { id: agentSetId }, transaction, lock: transaction.LOCK.NO_KEY_UPDATE })
     : null;
-  const agent = await Agent.findOne({ where, transaction, ...(!set && { lock: transaction.LOCK.UPDATE }) });
+  const agent = await Agent.findOne({ where, transaction, ...(!agentSetId && { lock: transaction.LOCK.NO_KEY_UPDATE }) });
   return { agent, set };
 }
 
@@ -70,7 +78,9 @@ function assertBase(agent, baseVersion) {
 const versionResponses = (verb) => ({
   409: {
     description: `\`version_conflict\`: \`baseVersion\` is not the agent's current version, so nothing was ${verb}.${verb === 'deleted'
-      ? ' Otherwise the agent still has a phone number or SIP registration listening on it: undeploy first.' : ''}`,
+      ? ' Otherwise the agent still has a phone number or SIP registration listening on it: undeploy first.' : ''}
+      Or \`write_conflict\`: the agent changed while this write was being checked, on each of three tries. Nothing was ${verb}.
+      Send it again.`,
     content: { 'application/json': { schema: { $ref: '#/components/schemas/VersionConflict' } } }
   },
   503: {
@@ -269,32 +279,41 @@ const agentUpdate = async (req, res) => {
     const values = Object.fromEntries(
       Object.entries({ name, description, prompt, promptMetadata, options, functions, mcpServers, keys, modelName, type })
         .filter(([, value]) => value !== undefined));
-    const saved = await Agent.sequelize.transaction(async (transaction) => {
-      const { agent: current, set } = await readForWrite(agentWhere(req, res), transaction);
-      if (!current) return null;
-      assertBase(current, baseVersion);
-      const before = agentSnapshot(current);
-      current.set(values);
-      const changed = agentChangedSince(current, before);
-      if (changed) raiseVersion(current);
-      await current.save({ transaction });
-      if (changed && set) {
-        raiseVersion(set);
-        await set.save({ transaction });
-      }
-      return current;
+    const saved = await writeAfterChecks('agent', async (attempt) => {
+      const read = attempt === 1 ? agent : await Agent.findOne({ where: agentWhere(req, res) });
+      if (!read) return null;
+      assertBase(read, baseVersion);
+      const checked = agentSnapshot(read);
+      // The checks run here, before the transaction: they may ask a voice vendor for its list.
+      read.set(values);
+      await checkAsSave(read);
+      return Agent.sequelize.transaction(async (transaction) => {
+        const { agent: current, set } = await readForWrite(agentWhere(req, res), checked.agentSetId, transaction);
+        if (!current) return null;
+        assertBase(current, baseVersion);
+        if (agentChangedSince(current, checked)) throw new RowsChanged();
+        current.set(values);
+        const changed = agentChangedSince(current, checked);
+        if (changed) raiseVersion(current);
+        await current.save({ transaction, validate: false });
+        if (changed && set) {
+          raiseVersion(set);
+          await set.save({ transaction });
+        }
+        return current;
+      });
     });
     if (!saved) {
       throw new Error(`Agent with ID ${agentId} not found`);
     }
     req.log.info({ ...saved.dataValues, keys: undefined }, 'Agent updated');
     if (baseVersion === undefined && saved.agentSetId) {
-      log.info({ agentSetId: saved.agentSetId, agentId, operation: 'updateAgent' }, 'agent set written with no baseVersion');
+      logNoBase(req.log, res.locals.user, { agentSetId: saved.agentSetId, agentId, operation: 'updateAgent' });
     }
     res.send({ ...saved.dataValues, keys: undefined });
   }
   catch (err) {
-    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError) {
+    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError || err instanceof WriteRaceError) {
       return res.status(err.status).send(err.body);
     }
     req.log.error(err);
@@ -441,30 +460,35 @@ const agentDelete = async (req, res) => {
   }
   if (!requirePermission(res, 'agent', 'delete')) return;
   req.log.info({ id: agentId }, 'Agent delete called');
-  const baseVersion = req.query?.baseVersion === undefined ? undefined : Number(req.query.baseVersion);
   try {
+    const baseVersion = deleteBase(req);
     assertVersionsReady(baseVersion);
     let agentSetId = null;
-    const deleted = await Agent.sequelize.transaction(async (transaction) => {
-      const { agent, set } = await readForWrite(agentWhere(req, res), transaction);
-      if (!agent) return false;
-      assertBase(agent, baseVersion);
-      agentSetId = agent.agentSetId;
-      // Fail closed: an agent still answering a number/registration must be
-      // undeployed before it can be deleted (cascade would silently disconnect).
-      await assertAgentsNotWired([agent], { transaction });
-      await agent.destroy({ transaction });
-      if (set) {
-        raiseVersion(set);
-        await set.save({ transaction });
-      }
-      return true;
+    const deleted = await writeAfterChecks('agent', async () => {
+      const read = await Agent.findOne({ where: agentWhere(req, res), attributes: ['id', 'agentSetId'] });
+      if (!read) return false;
+      return Agent.sequelize.transaction(async (transaction) => {
+        const { agent, set } = await readForWrite(agentWhere(req, res), read.agentSetId, transaction);
+        if (!agent) return false;
+        if ((agent.agentSetId ?? null) !== (read.agentSetId ?? null)) throw new RowsChanged();
+        assertBase(agent, baseVersion);
+        agentSetId = agent.agentSetId;
+        // Fail closed: an agent still answering a number/registration must be
+        // undeployed before it can be deleted (cascade would silently disconnect).
+        await assertAgentsNotWired([agent], { transaction });
+        await agent.destroy({ transaction });
+        if (set) {
+          raiseVersion(set);
+          await set.save({ transaction });
+        }
+        return true;
+      });
     });
     if (!deleted) {
       return res.status(404).send({ message: `Agent with ID ${agentId} not found` });
     }
     if (baseVersion === undefined && agentSetId) {
-      log.info({ agentSetId, agentId, operation: 'deleteAgent' }, 'agent set written with no baseVersion');
+      logNoBase(req.log, res.locals.user, { agentSetId, agentId, operation: 'deleteAgent' });
     }
     res.status(200).send();
   }
@@ -472,7 +496,8 @@ const agentDelete = async (req, res) => {
     if (err instanceof WiredListenerError) {
       return res.status(err.status).send({ message: err.message });
     }
-    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError) {
+    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError || err instanceof WriteRaceError
+      || err instanceof BaseVersionError) {
       return res.status(err.status).send(err.body);
     }
     res.status(404).send(errorBody(err, `Agent with ID ${agentId} not found`));
@@ -495,11 +520,11 @@ agentDelete.apiDoc = {
       }
     },
     {
-      description: 'The agent\'s `version` from the caller\'s last read. When the agent has changed since, nothing is deleted.',
+      description: 'The agent\'s `version` from the caller\'s last read. When the agent has changed since, nothing is deleted. Send it here: a delete whose body carries `baseVersion` answers 400.',
       in: 'query',
       name: 'baseVersion',
       required: false,
-      schema: { type: 'integer', minimum: 1 }
+      schema: { type: 'string', pattern: '^[1-9][0-9]{0,14}$' }
     }
   ],
   responses: {

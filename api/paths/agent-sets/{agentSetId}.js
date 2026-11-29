@@ -4,7 +4,9 @@ import { validateSetLabels } from '../../../lib/agent-set-labels.js';
 import { renderSet, sendAgentSetError, writeSet } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import { assertAgentsNotWired, WiredListenerError } from '../../../lib/deployment-guard.js';
-import { assertVersionsReady, VersionConflictError, VersionsNotReadyError } from '../../../lib/edit-versions.js';
+import {
+  assertVersionsReady, deleteBase, logNoBase, BaseVersionError, VersionConflictError, VersionsNotReadyError
+} from '../../../lib/edit-versions.js';
 
 let log;
 
@@ -31,8 +33,9 @@ const agentSetIdParameter = {
 const versionErrorResponses = {
   409: {
     description: `\`version_conflict\`: \`baseVersion\` is not the set's current version, so nothing was written.
-                  Otherwise a member removed by this request still has a phone number or SIP registration listening
-                  on it: undeploy first.`,
+                  \`write_conflict\`: the agent set changed while this write was being checked, on each of three tries,
+                  so nothing was written: send it again. Otherwise a member removed by this request still has a phone
+                  number or SIP registration listening on it: undeploy first.`,
     content: { 'application/json': { schema: { $ref: '#/components/schemas/VersionConflict' } } }
   },
   503: {
@@ -100,7 +103,7 @@ const agentSetUpdate = async (req, res) => {
     }
     log.info({ setId: agentSetId, labels: [...byLabel.keys()] }, 'agent set updated');
     if (baseVersion === undefined) {
-      log.info({ agentSetId, operation: 'updateAgentSet' }, 'agent set written with no baseVersion');
+      logNoBase(req.log, user, { agentSetId, operation: 'updateAgentSet' });
     }
     res.send(written.set);
   }
@@ -166,9 +169,11 @@ agentSetUpdate.apiDoc = {
 const agentSetDelete = async (req, res) => {
   if (!requirePermission(res, 'agentSet', 'delete')) return;
   const { agentSetId } = req.params;
-  const baseVersion = req.query?.baseVersion === undefined ? undefined : Number(req.query.baseVersion);
+  let baseVersion;
   try {
+    baseVersion = deleteBase(req);
     assertVersionsReady(baseVersion);
+    // The set row is locked before its members, in the same order as every other write to a set.
     const deleted = await AgentSet.sequelize.transaction(async (transaction) => {
       const set = await AgentSet.findOne({
         where: { id: agentSetId, ...scopeWhereForUser(res.locals.user) },
@@ -191,7 +196,7 @@ const agentSetDelete = async (req, res) => {
     }
     log.info({ setId: agentSetId }, 'agent set deleted');
     if (baseVersion === undefined) {
-      log.info({ agentSetId, operation: 'deleteAgentSet' }, 'agent set written with no baseVersion');
+      logNoBase(req.log, res.locals.user, { agentSetId, operation: 'deleteAgentSet' });
     }
     res.status(200).send();
   }
@@ -199,7 +204,7 @@ const agentSetDelete = async (req, res) => {
     if (err instanceof WiredListenerError) {
       return res.status(err.status).send({ message: err.message });
     }
-    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError) {
+    if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError || err instanceof BaseVersionError) {
       return res.status(err.status).send(err.body);
     }
     req.log.error(err, 'deleting agent set');
@@ -212,11 +217,11 @@ agentSetDelete.apiDoc = {
   operationId: 'deleteAgentSet',
   tags: ["Agent Sets"],
   parameters: [agentSetIdParameter, {
-    description: 'The set\'s `version` from the caller\'s last read. When the set has changed since, nothing is deleted.',
+    description: 'The set\'s `version` from the caller\'s last read. When the set has changed since, nothing is deleted. Send it here: a delete whose body carries `baseVersion` answers 400.',
     in: 'query',
     name: 'baseVersion',
     required: false,
-    schema: { type: 'integer', minimum: 1 }
+    schema: { type: 'string', pattern: '^[1-9][0-9]{0,14}$' }
   }],
   responses: {
     200: {

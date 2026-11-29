@@ -7,9 +7,14 @@ import { randomUUID } from 'crypto';
  * and a log line names it.
  */
 
+// Writes log on the request's logger: `logged` is that one, and `moduleLogged` the logger the routes are made with.
 const logged = [];
+const moduleLogged = [];
+const reqLog = {
+  info(obj, msg) { logged.push({ obj, msg }); }, warn() {}, error() {}, debug() {}, child() { return reqLog; },
+};
 const log = {
-  info(obj, msg) { logged.push({ obj, msg }); }, warn() {}, error() {}, debug() {}, child() { return log; },
+  info(obj, msg) { moduleLogged.push({ obj, msg }); }, warn() {}, error() {}, debug() {}, child() { return log; },
 };
 const VOICE_MODEL = 'livekit:ultravox/ultravox-70b';
 const NO_BASE = 'agent set written with no baseVersion';
@@ -87,6 +92,7 @@ describe('edit version checks', () => {
 
   beforeEach(async () => {
     logged.length = 0;
+    moduleLogged.length = 0;
     const org = await Organisation.create({ id: randomUUID(), name: 'Version Checks Org' });
     const dbUser = await User.create({
       id: randomUUID(), name: 'Check Tester', email: 'checks@test.example.com', emailVerified: true,
@@ -98,7 +104,7 @@ describe('edit version checks', () => {
 
   async function call(handler, body = {}, params = {}, query = {}) {
     const res = makeRes(user);
-    await handler({ body, params, query, log }, res);
+    await handler({ body, params, query, log: reqLog }, res);
     return res;
   }
 
@@ -172,8 +178,10 @@ describe('edit version checks', () => {
       expect(old.statusCode).toBe(200);
       expect(old.body.version).toBe(billing.version + 2);
       expect(functionNamesOf(await getSet(read.id), 'billing')).toEqual(['to_orders']);
-      expect(logged.filter((l) => l.msg === NO_BASE).map((l) => l.obj))
-        .toEqual([{ agentSetId: read.id, agentId: billing.id, operation: 'updateAgent' }]);
+      expect(logged.filter((l) => l.msg === NO_BASE).map((l) => l.obj)).toEqual([{
+        agentSetId: read.id, agentId: billing.id, operation: 'updateAgent', userId: user.id, organisationId: user.organisationId,
+      }]);
+      expect(moduleLogged.filter((l) => l.msg === NO_BASE)).toEqual([]);
     });
   });
 
@@ -250,7 +258,9 @@ describe('edit version checks', () => {
     expect(logged.filter((l) => l.msg === NO_BASE)).toEqual([]);
     const unversioned = await call(routes.putSet, teamDocument(), { agentSetId: read.id });
     expect(unversioned.statusCode).toBe(200);
-    expect(logged.filter((l) => l.msg === NO_BASE).map((l) => l.obj)).toEqual([{ agentSetId: read.id, operation: 'updateAgentSet' }]);
+    expect(logged.filter((l) => l.msg === NO_BASE).map((l) => l.obj)).toEqual([{
+      agentSetId: read.id, operation: 'updateAgentSet', userId: user.id, organisationId: user.organisationId,
+    }]);
   });
 
   test('a delete with a stale base deletes nothing; with the current base it deletes', async () => {
@@ -270,6 +280,17 @@ describe('edit version checks', () => {
     const set = await getSet(read.id);
     const deleted = await call(routes.deleteSet, {}, { agentSetId: read.id }, { baseVersion: String(set.version) });
     expect(deleted.statusCode).toBe(200);
+  });
+
+  test('a delete with baseVersion in its body is refused with 400 and deletes nothing', async () => {
+    const read = await createTeam();
+    const orders = memberOf(read, 'orders');
+    const agentRes = await call(routes.deleteAgent, { baseVersion: 99 }, { agentId: orders.id });
+    expect([agentRes.statusCode, agentRes.body]).toEqual([400, { message: 'A delete takes baseVersion in the query string, not in the body.' }]);
+    const setRes = await call(routes.deleteSet, { baseVersion: 99 }, { agentSetId: read.id });
+    expect(setRes.statusCode).toBe(400);
+    const after = await getSet(read.id);
+    expect(memberOf(after, 'orders')).toBeDefined();
   });
 
   describe('a write that names the versions of the members it changes', () => {
