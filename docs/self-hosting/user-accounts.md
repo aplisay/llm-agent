@@ -114,6 +114,7 @@ help one person, use `node tools/agent-admin.js`:
 | `auth-census` | Counts of Firebase-era users, their keys, and how many have moved. No addresses |
 | `identity-snapshot` | One line per user with the fields the move must not change, and a hash of their keys. Take one before and one after; they must be the same |
 | `import-firebase-verified --file <export.json> [--execute]` | Marks addresses verified where a `firebase auth:export --format=json` file says so and the address matches. Rows made by Firebase sign-ins before this version have no verified flag, which stops Google linking and password resets |
+| `mark-firebase-verified [--execute]` | Marks every Firebase-made row verified where the flag is empty, when no export is to hand. Firebase let only verified addresses in. Leaves an explicit `false` and rows with no sign-up method alone, and counts them |
 | `set-user-email --userId <id> --email <address>` | Changes a person's address after you have checked who they are, and marks it verified |
 
 A Firebase-era row whose address is not verified gets no reset email. Check

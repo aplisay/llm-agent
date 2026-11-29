@@ -24,7 +24,7 @@ async function adminQuery(sql) {
 }
 
 let sequelize, User, Organisation, AuthKey, lowercaseUserEmails;
-let authCensus, identitySnapshot, setUserEmail, importFirebaseVerified;
+let authCensus, identitySnapshot, setUserEmail, importFirebaseVerified, markFirebaseVerified;
 let dir, envFile;
 
 const run = (...args) => new Promise((resolve, reject) => {
@@ -48,7 +48,7 @@ beforeAll(async () => {
   await setupRealDatabase();
   ({ User, Organisation, AuthKey, lowercaseUserEmails } = await import('../lib/database.js'));
   sequelize = User.sequelize;
-  ({ authCensus, identitySnapshot, setUserEmail, importFirebaseVerified } = await import('../lib/account-move.js'));
+  ({ authCensus, identitySnapshot, setUserEmail, importFirebaseVerified, markFirebaseVerified } = await import('../lib/account-move.js'));
   // better-auth's account table, as its migration makes it, for the census.
   await sequelize.query(`CREATE TABLE IF NOT EXISTS account (id text PRIMARY KEY, "userId" text NOT NULL, "providerId" text NOT NULL, "accountId" text NOT NULL)`);
 
@@ -192,5 +192,45 @@ describe('import-firebase-verified', () => {
     const { code, stdout } = await run('import-firebase-verified', '--file', file);
     expect(code).toBe(0);
     expect(stdout).toMatch(/DRY RUN/);
+  });
+});
+
+describe('mark-firebase-verified', () => {
+  beforeAll(async () => {
+    await User.bulkCreate([
+      { id: 'mfv-null', name: 'N', email: 'mfv-null@example.com', emailVerified: null, signupMethod: 'firebase', status: 'active' },
+      { id: 'mfv-false', name: 'F', email: 'mfv-false@example.com', emailVerified: false, signupMethod: 'firebase', status: 'active' },
+      { id: 'mfv-noemail', name: 'E', email: '', emailVerified: null, signupMethod: 'firebase', status: 'active' },
+      { id: 'mfv-legacy', name: 'L', email: 'mfv-legacy@example.com', emailVerified: null, signupMethod: null, status: 'active' },
+      { id: 'mfv-ba', name: 'B', email: 'mfv-ba@example.com', emailVerified: null, signupMethod: 'better-auth', status: 'active' },
+    ]);
+  });
+
+  it('reports only, by default', async () => {
+    const report = await markFirebaseVerified(sequelize);
+    expect(report.set).toBe(0);
+    expect(report.toSet).toBeGreaterThanOrEqual(1);
+    expect((await emailOf('mfv-null')).email_verified).toBeNull();
+  });
+
+  it('sets only Firebase rows whose flag is null and that have an address', async () => {
+    const before = await markFirebaseVerified(sequelize);
+    const report = await markFirebaseVerified(sequelize, { execute: true });
+    expect(report.set).toBe(before.toSet);
+    expect((await emailOf('mfv-null')).email_verified).toBe(true);
+    expect((await emailOf('mfv-false')).email_verified).toBe(false);
+    expect((await emailOf('mfv-noemail')).email_verified).toBeNull();
+    expect((await emailOf('mfv-legacy')).email_verified).toBeNull();
+    expect((await emailOf('mfv-ba')).email_verified).toBeNull();
+    expect(report.leftFirebaseFalse).toBeGreaterThanOrEqual(1);
+    expect(report.leftNoMethodUnverified).toBeGreaterThanOrEqual(1);
+    expect((await markFirebaseVerified(sequelize)).toSet).toBe(0);
+  });
+
+  it('runs from the command line as a dry run unless told to write', async () => {
+    const { code, stdout } = await run('mark-firebase-verified');
+    expect(code).toBe(0);
+    expect(stdout).toMatch(/DRY RUN/);
+    expect(stdout).not.toMatch(/@/);
   });
 });
