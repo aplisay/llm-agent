@@ -94,11 +94,11 @@ const { auth: betterAuth } = await import('./lib/auth/index.js');
 if (betterAuth) {
   const { toNodeHandler } = await import('better-auth/node');
   const { createAuthProxyGate } = await import('./lib/auth/auth-proxy-gate.js');
-  server.all(
-    '/api/auth/*',
-    createAuthProxyGate({ secret: process.env.AUTH_PROXY_SECRET, logger }),
-    toNodeHandler(betterAuth),
-  );
+  const { mountBetterAuth } = await import('./lib/auth/mount.js');
+  mountBetterAuth(server, {
+    gate: createAuthProxyGate({ secret: process.env.AUTH_PROXY_SECRET, logger }),
+    handler: toNodeHandler(betterAuth),
+  });
   logger.info('mounted better-auth at /api/auth/*');
 }
 
