@@ -46,7 +46,8 @@ There are two ways to use the platform.
 | Pipecat voice worker | Yes | `agents/pipecat` |
 | `sipbridge` SIP gateway for Pipecat | Yes | `agents/pipecat/sipbridge` |
 | Jambonz worker | Yes | `agents/jambonz`. You bring the Jambonz cluster |
-| Compose stack and test page | Yes | `compose.yaml`, `tools/test-page` |
+| Compose stack | Yes | `compose.yaml` |
+| Web app | Yes | [aplisay/frontend](https://github.com/aplisay/frontend). The compose stack pulls its image |
 | LiveKit server, LiveKit SIP | No | Open-source projects from LiveKit. The compose stack pulls their images |
 | Model, speech and voice providers | No | You bring your own provider keys |
 | Aplisay carrier edge | No | The session border controller, trunk interconnects, SIP registrations at scale and number ranges that Aplisay operates. See [telephony-routes.md](telephony-routes.md) for the open routes to the phone network |

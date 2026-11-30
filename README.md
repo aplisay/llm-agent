@@ -53,7 +53,7 @@ scripts/compose-setup.sh       # writes .env with random secrets, prints your fi
 docker compose up --build
 ```
 
-That starts PostgreSQL, the API server on port 4000, a LiveKit server and worker, and a test page on port 8080. Add one model provider key to `.env` (for example `OPENAI_API_KEY`) to talk to an agent in the browser. The **[local quickstart](docs/self-hosting/quickstart-local.md)** has the details.
+That starts PostgreSQL, the API server on port 4000, a LiveKit server and worker, and the [web app](https://github.com/aplisay/frontend) on port 8080. Add one model provider key to `.env` (for example `OPENAI_API_KEY`) to talk to an agent in the browser. The **[local quickstart](docs/self-hosting/quickstart-local.md)** has the details.
 
 From source:
 
@@ -73,7 +73,7 @@ The **[self-hosting pages](docs/self-hosting/README.md)** cover the rest: which 
 
 Everything is a REST resource, described by an OpenAPI document and browsable at [llm.aplisay.com/api](https://llm.aplisay.com/api): create an **agent** from a JSON definition, activate it as a **listener** on a phone number or WebRTC room, then watch **calls**, transcripts, recordings and usage flow from it. A WebSocket feed streams every utterance, tool call and result in real time — the Playground's live trace is just this feed.
 
-Client-side, [`@aplisay/react-widget`](https://www.npmjs.com/package/@aplisay/react-widget) embeds agent audio in your own site, and the compose stack includes a small test page for talking to an agent in the browser.
+Client-side, [`@aplisay/react-widget`](https://www.npmjs.com/package/@aplisay/react-widget) embeds agent audio in your own site, and the compose stack includes the [web app](https://github.com/aplisay/frontend) to build, deploy and talk to agents in the browser.
 
 ## Documentation
 

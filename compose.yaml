@@ -1,5 +1,5 @@
 # Local stack: the API server, PostgreSQL, a LiveKit server, the LiveKit
-# worker and a test page. See docs/self-hosting/quickstart-local.md.
+# worker and the web app. See docs/self-hosting/quickstart-local.md.
 #
 #   scripts/compose-setup.sh     # once: writes .env with random secrets
 #   docker compose up --build
@@ -13,8 +13,9 @@
 # Default set:
 #   core      postgres, api
 #   livekit   livekit (server), livekit-worker
-#   ui        ui (the test page; development only)
+#   frontend  frontend (the web app, github.com/aplisay/frontend)
 # Optional profiles:
+#   test-page     a one-file page that joins a LiveKit call; development only
 #   sip-livekit   livekit-sip and redis: phone calls through LiveKit SIP
 #   edge          caddy: TLS in front of the API and LiveKit on a public host
 # Not here yet: sip-pipecat (the Pipecat worker with sipbridge). Its route to
@@ -162,8 +163,26 @@ services:
     restart: unless-stopped
     logging: *logging
 
-  # ── ui (development only) ─────────────────────────────────────────────────
-  ui:
+  # ── frontend ──────────────────────────────────────────────────────────────
+  # The web app. Its nginx passes /api/, /progress/ and /chat/ to the API, so
+  # the browser uses one origin and the API needs no CORS setting for it.
+  frontend:
+    image: ghcr.io/aplisay/frontend:${FRONTEND_VERSION:-0.1.0}
+    environment:
+      API_UPSTREAM: api:4000
+    ports:
+      - target: 8080
+        published: ${UI_PORT:-8080}
+        host_ip: *bind
+    depends_on:
+      - api
+    restart: unless-stopped
+    logging: *logging
+
+  # ── test-page (optional, development only) ────────────────────────────────
+  # Run with: docker compose --profile test-page up
+  test-page:
+    profiles: [test-page]
     build:
       context: .
       dockerfile: tools/test-page/Dockerfile
@@ -171,7 +190,7 @@ services:
       API_UPSTREAM: api:4000
     ports:
       - target: 8080
-        published: ${UI_PORT:-8080}
+        published: ${TEST_PAGE_PORT:-8081}
         host_ip: *bind
     depends_on:
       - api
@@ -211,7 +230,7 @@ services:
   # ── edge (optional) ───────────────────────────────────────────────────────
   # TLS for a public host. Set APLISAY_DOMAIN (the API) and LIVEKIT_DOMAIN (the
   # LiveKit server) in .env, point both at this host, and set
-  # LIVEKIT_PUBLIC_URL=wss://<LIVEKIT_DOMAIN>. The test page is not exposed.
+  # LIVEKIT_PUBLIC_URL=wss://<LIVEKIT_DOMAIN>. The web app is not exposed.
   # Run with: docker compose --profile edge up
   caddy:
     image: caddy:2.10-alpine

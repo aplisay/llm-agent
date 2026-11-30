@@ -41,7 +41,8 @@ Rules that save time:
 - Ask `GET /api/models` and `GET /api/voices` what the instance supports. Do
   not guess model or voice names.
 - Never print, log or commit the contents of `.env`.
-- Do not use the test page (port 8080) on a public host.
+- The web app is on port 8080. Sign in with the API key. It speaks plain HTTP:
+  put TLS in front of it on a public host.
 
 Where to look:
 

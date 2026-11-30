@@ -100,7 +100,7 @@ The API and WebSocket listen on `WS_PORT`, else `PORT`, else 4000. Sanity-check 
 curl -H "Authorization: Bearer $APLISAY_KEY" http://localhost:4000/api/models
 ```
 
-The REST surface is defined in [`api/api-doc.yaml`](../api/api-doc.yaml) and browsable as a hosted reference at [llm.aplisay.com/api](https://llm.aplisay.com/api). The compose stack includes a small test page for talking to an agent in the browser: see [self-hosting/quickstart-local.md](self-hosting/quickstart-local.md).
+The REST surface is defined in [`api/api-doc.yaml`](../api/api-doc.yaml) and browsable as a hosted reference at [llm.aplisay.com/api](https://llm.aplisay.com/api). The compose stack includes the web app for building and talking to agents in the browser: see [self-hosting/quickstart-local.md](self-hosting/quickstart-local.md).
 
 ## Workers
 

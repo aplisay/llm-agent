@@ -45,7 +45,7 @@ to paste into an issue.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| The test page loads agents but the call never connects | The browser cannot reach LiveKit at `LIVEKIT_PUBLIC_URL` | On the same machine the default `ws://localhost:7880` is right. From another machine set `LIVEKIT_PUBLIC_URL` and `LIVEKIT_NODE_IP` to this host's address, and `APLISAY_BIND=0.0.0.0` |
+| The web app loads agents but a browser call never connects | The browser cannot reach LiveKit at `LIVEKIT_PUBLIC_URL` | On the same machine the default `ws://localhost:7880` is right. From another machine set `LIVEKIT_PUBLIC_URL` and `LIVEKIT_NODE_IP` to this host's address, and `APLISAY_BIND=0.0.0.0` |
 | The call connects but there is no audio in either direction | Media cannot reach `LIVEKIT_NODE_IP` on 7881/tcp or 7882/udp | Open those ports. Set `LIVEKIT_NODE_IP` to an address the browser can reach |
 | The call connects, then the agent says nothing | The model's provider key is missing or wrong in the worker | `docker compose logs livekit-worker`. Add the key to `.env` and run `docker compose up -d` |
 | The browser never asks for the microphone | The page is not on `localhost` and not on HTTPS. Browsers block the microphone there | Use `localhost`, or put the instance behind TLS (the `edge` profile) |
