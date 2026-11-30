@@ -22,6 +22,10 @@ import {
   agentSnapshot,
   agentChangedSince,
   raiseVersion,
+  assertVersionsReady,
+  assertMemberVersions,
+  VersionConflictError,
+  VersionsNotReadyError,
   membersSnapshot,
   sameSnapshot,
   checkAsSave,
@@ -271,8 +275,13 @@ export async function createSet({ user, name, description, byLabel }) {
  * is locked first, so writes to one set run one at a time. The set's version
  * goes up once if anything changed. Returns null when the set is not found,
  * else the set rendered inside the transaction.
+ *
+ * A write may name the versions it started from: `baseVersion` for the whole
+ * set, or `memberVersions` (label to version) for the members it changes or
+ * removes. A stale one throws VersionConflictError and nothing is written.
  */
-export async function writeSet({ setId, user, name, description, byLabel, patch = false, removeLabels = [] }) {
+export async function writeSet({ setId, user, name, description, byLabel, patch = false, removeLabels = [], baseVersion, memberVersions }) {
+  assertVersionsReady(baseVersion, memberVersions);
   return writeAfterChecks('agent set', async () => {
     // The members' checks run here, before the transaction, on a plain read.
     const read = await AgentSet.findOne({ where: { id: setId, ...scopeWhereForUser(user) } });
@@ -280,17 +289,30 @@ export async function writeSet({ setId, user, name, description, byLabel, patch 
       return null;
     }
     const readMembers = await Agent.findAll({ where: { agentSetId: read.id } });
+    // A base that is stale now stays stale: refuse before the checks, then again under the lock.
+    assertBases(read, readMembers, { byLabel, removeLabels, baseVersion, memberVersions });
     const checked = membersSnapshot(readMembers);
     await reconcileMembers({
       set: read, byLabel: copyDocuments(byLabel), existing: readMembers, user, patch, removeLabels, dryRun: true
     });
     return AgentSet.sequelize.transaction((transaction) => writeLockedSet({
-      transaction, checked, setId, user, name, description, byLabel, patch, removeLabels
+      transaction, checked, setId, user, name, description, byLabel, patch, removeLabels, baseVersion, memberVersions
     }));
   });
 }
 
-async function writeLockedSet({ transaction, checked, setId, user, name, description, byLabel, patch, removeLabels }) {
+function assertBases(set, members, { byLabel, removeLabels, baseVersion, memberVersions }) {
+  if (baseVersion !== undefined && set.version !== baseVersion) {
+    throw new VersionConflictError({ subject: 'agent set', baseVersion, currentVersion: set.version });
+  }
+  if (memberVersions) {
+    assertMemberVersions(members, [...byLabel.keys(), ...removeLabels], memberVersions);
+  }
+}
+
+async function writeLockedSet({
+  transaction, checked, setId, user, name, description, byLabel, patch, removeLabels, baseVersion, memberVersions
+}) {
   const set = await AgentSet.findOne({
     where: { id: setId, ...scopeWhereForUser(user) },
     transaction,
@@ -300,6 +322,7 @@ async function writeLockedSet({ transaction, checked, setId, user, name, descrip
     return null;
   }
   const existing = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
+  assertBases(set, existing, { byLabel, removeLabels, baseVersion, memberVersions });
   if (!sameSnapshot(checked, membersSnapshot(existing))) {
     throw new RowsChanged();
   }
@@ -316,7 +339,7 @@ async function writeLockedSet({ transaction, checked, setId, user, name, descrip
 }
 
 export function sendAgentSetError(req, res, err) {
-  if (err instanceof WriteRaceError) {
+  if (err instanceof VersionConflictError || err instanceof VersionsNotReadyError || err instanceof WriteRaceError) {
     return res.status(err.status).send(err.body);
   }
   if (err instanceof AgentSetValidationError) {
