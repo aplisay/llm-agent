@@ -274,7 +274,7 @@ export async function createSet({ user, name, description, byLabel }) {
  * Write a set's name, description and members in one transaction. The set row
  * is locked first, so writes to one set run one at a time. The set's version
  * goes up once if anything changed. Returns null when the set is not found,
- * else the set rendered inside the transaction.
+ * else the set rendered inside the transaction and its version before the write.
  *
  * A write may name the versions it started from: `baseVersion` for the whole
  * set, or `memberVersions` (label to version) for the members it changes or
@@ -321,6 +321,7 @@ async function writeLockedSet({
   if (!set) {
     return null;
   }
+  const versionBefore = set.version;
   const existing = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
   assertBases(set, existing, { byLabel, removeLabels, baseVersion, memberVersions });
   if (!sameSnapshot(checked, membersSnapshot(existing))) {
@@ -335,7 +336,7 @@ async function writeLockedSet({
     raiseVersion(set);
   }
   await set.save({ transaction });
-  return { set: await renderSet(set.id, user, { transaction }) };
+  return { set: await renderSet(set.id, user, { transaction }), versionBefore };
 }
 
 export function sendAgentSetError(req, res, err) {
