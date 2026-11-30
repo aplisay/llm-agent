@@ -291,9 +291,12 @@ members moved.
   refused.
 
 A write checks the agents it will save before it locks anything, because a
-voice check can wait for a vendor's voice list. If the rows change between
-those checks and the write, it starts again. A write that loses that race
-three times answers 409 `write_conflict`, writes nothing, and can be sent
+voice check can wait for a vendor's voice list. If a field those checks read
+changes between the checks and the write, it starts again. Those fields are an
+agent's model, type, options, functions, prompt metadata and MCP servers, and
+which set it is in under which label. A change to a prompt, a name or a
+description does not make another write start again. A write that loses the
+race three times answers 409 `write_conflict`, writes nothing, and can be sent
 again.
 
 A write with no `baseVersion` is applied over whatever is there, as before.
