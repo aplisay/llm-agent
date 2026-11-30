@@ -33,8 +33,9 @@ const agentSetIdParameter = {
 const versionErrorResponses = {
   409: {
     description: `\`version_conflict\`: \`baseVersion\` is not the set's current version, so nothing was written.
-                  \`write_conflict\`: the agent set changed while this write was being checked, on each of three tries,
-                  so nothing was written: send it again. Otherwise a member removed by this request still has a phone
+                  \`write_conflict\`: a member was added or removed, or a member's model, type, options, functions,
+                  prompt metadata, MCP servers or label changed, while this write was being checked, on each of three
+                  tries, so nothing was written: send it again. Otherwise a member removed by this request still has a phone
                   number or SIP registration listening on it: undeploy first.`,
     content: { 'application/json': { schema: { $ref: '#/components/schemas/VersionConflict' } } }
   },
