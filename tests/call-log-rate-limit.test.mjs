@@ -13,8 +13,16 @@ import {
 
 const PATHS = ['/api/calls/:callId/logs', '/api/calls/:callId/invocation-log'];
 
-/** An app that authenticates from an `x-test-user` header, then rate-limits. */
-function buildApp({ limit = 3, windowMs = 60_000 } = {}) {
+const servers = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
+  })));
+});
+
+/** An app that authenticates from an `x-test-user` header, then rate-limits. Returns its server. */
+async function buildApp({ limit = 3, windowMs = 60_000 } = {}) {
   const app = express();
   app.use((req, res, next) => {
     const id = req.headers['x-test-user'];
@@ -25,7 +33,12 @@ function buildApp({ limit = 3, windowMs = 60_000 } = {}) {
   app.get('/api/calls/:callId/logs', (req, res) => res.json({ route: 'logs' }));
   app.get('/api/calls/:callId/invocation-log', (req, res) => res.json({ route: 'invocation-log' }));
   app.get('/api/calls/:callId', (req, res) => res.json({ route: 'call' }));
-  return app;
+  // Given an app, supertest opens a server on every address for each request. A program
+  // that then opens the same port on 127.0.0.1, where supertest sends, takes the request.
+  const server = app.listen(0, '127.0.0.1');
+  servers.push(server);
+  await new Promise((resolve) => server.once('listening', resolve));
+  return server;
 }
 
 const logs = (app, user, callId = 'c1') =>
@@ -33,7 +46,7 @@ const logs = (app, user, callId = 'c1') =>
 
 describe('call log rate limiter', () => {
   test('allows requests up to the limit and reports the budget in RateLimit headers', async () => {
-    const app = buildApp({ limit: 3 });
+    const app = await buildApp({ limit: 3 });
     for (let i = 0; i < 3; i++) {
       const res = await logs(app, 'alice');
       expect(res.status).toBe(200);
@@ -43,7 +56,7 @@ describe('call log rate limiter', () => {
   });
 
   test('answers 429 with Retry-After and a JSON message once the limit is exceeded', async () => {
-    const app = buildApp({ limit: 2, windowMs: 60_000 });
+    const app = await buildApp({ limit: 2, windowMs: 60_000 });
     await logs(app, 'alice');
     await logs(app, 'alice');
     const res = await logs(app, 'alice');
@@ -55,14 +68,14 @@ describe('call log rate limiter', () => {
   });
 
   test('keys on the principal, not the call: a different call id draws from the same bucket', async () => {
-    const app = buildApp({ limit: 2 });
+    const app = await buildApp({ limit: 2 });
     expect((await logs(app, 'alice', 'c1')).status).toBe(200);
     expect((await logs(app, 'alice', 'c2')).status).toBe(200);
     expect((await logs(app, 'alice', 'c3')).status).toBe(429);
   });
 
   test('both call-log paths share one bucket per principal', async () => {
-    const app = buildApp({ limit: 2 });
+    const app = await buildApp({ limit: 2 });
     expect((await logs(app, 'alice')).status).toBe(200);
     const inv = await request(app).get('/api/calls/c1/invocation-log').set('x-test-user', 'alice');
     expect(inv.status).toBe(200);
@@ -71,14 +84,14 @@ describe('call log rate limiter', () => {
   });
 
   test('one saturated principal does not affect another', async () => {
-    const app = buildApp({ limit: 1 });
+    const app = await buildApp({ limit: 1 });
     expect((await logs(app, 'alice')).status).toBe(200);
     expect((await logs(app, 'alice')).status).toBe(429);
     expect((await logs(app, 'bob')).status).toBe(200);
   });
 
   test('other call routes are not limited', async () => {
-    const app = buildApp({ limit: 1 });
+    const app = await buildApp({ limit: 1 });
     expect((await logs(app, 'alice')).status).toBe(200);
     expect((await logs(app, 'alice')).status).toBe(429);
     for (let i = 0; i < 3; i++) {
@@ -94,7 +107,7 @@ describe('call log rate limiter', () => {
     // windows on a slow machine, and the second was then not refused.
     const realNow = Date.now;
     try {
-      const app = buildApp({ limit: 1, windowMs: 60_000 });
+      const app = await buildApp({ limit: 1, windowMs: 60_000 });
       expect((await logs(app, 'alice')).status).toBe(200);
       expect((await logs(app, 'alice')).status).toBe(429);
       Date.now = () => realNow() + 60_001;
@@ -105,7 +118,7 @@ describe('call log rate limiter', () => {
   });
 
   test('CORS preflight is never counted', async () => {
-    const app = buildApp({ limit: 1 });
+    const app = await buildApp({ limit: 1 });
     for (let i = 0; i < 3; i++) {
       const res = await request(app).options('/api/calls/c1/logs').set('x-test-user', 'alice');
       expect(res.status).not.toBe(429);
@@ -114,7 +127,7 @@ describe('call log rate limiter', () => {
   });
 
   test('a request with no principal falls back to the client IP', async () => {
-    const app = buildApp({ limit: 1 });
+    const app = await buildApp({ limit: 1 });
     const fromIp = (ip) => request(app).get('/api/calls/c1/logs').set('x-forwarded-for', ip);
     expect((await fromIp('203.0.113.9')).status).toBe(200);
     expect((await fromIp('203.0.113.9')).status).toBe(429);
