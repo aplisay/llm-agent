@@ -1,4 +1,4 @@
-import { Agent, Instance, PhoneNumber } from '../../../lib/database.js';
+import { Agent, AgentSet, Instance, PhoneNumber } from '../../../lib/database.js';
 import { scopeWhereForUser } from '../../../lib/scope.js';
 import {
   validateAgentTargets,
@@ -14,6 +14,16 @@ import { errorBody } from '../../../lib/error-answers.js';
 import { isBuiltinAgentId, renderBuiltinAgent } from '../../../lib/builtin-agents.js';
 import { isModelAllowed } from '../../../lib/auth/model-access.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
+import {
+  agentSnapshot,
+  checkedSnapshot,
+  agentChangedSince,
+  raiseVersion,
+  checkAsSave,
+  RowsChanged,
+  WriteRaceError,
+  writeAfterChecks,
+} from '../../../lib/edit-versions.js';
 
 let log;
 
@@ -34,6 +44,22 @@ const LISTENER_NUMBER_FIELDS = ['number', 'handler', 'outbound', 'aplisayId', 'p
 function agentWhere(req, res) {
   const { agentId } = req.params;
   return { id: agentId, ...scopeWhereForUser(res.locals.user) };
+}
+
+/**
+ * Read an agent for a write inside `transaction`, given the set an earlier read
+ * found it in. A member's set row is locked before the member is read, as every
+ * write to a set does, so writes to one set run one at a time. A set-less
+ * agent's own row is locked. FOR NO KEY UPDATE, so a new row that refers to the
+ * agent, such as a call, is not held up. The caller tries again when the agent
+ * is no longer in `agentSetId`.
+ */
+async function readForWrite(where, agentSetId, transaction) {
+  const set = agentSetId
+    ? await AgentSet.findOne({ where: { id: agentSetId }, transaction, lock: transaction.LOCK.NO_KEY_UPDATE })
+    : null;
+  const agent = await Agent.findOne({ where, transaction, ...(!agentSetId && { lock: transaction.LOCK.NO_KEY_UPDATE }) });
+  return { agent, set };
 }
 
 const agentGet = async (req, res) => {
@@ -108,6 +134,9 @@ agentGet.apiDoc = {
             type: 'object',
             description: 'Agent information',
             properties: {
+              version: {
+                $ref: '#/components/schemas/EditVersion'
+              },
               id: {
                 description: "Agent unique ID",
                 type: "string",
@@ -219,11 +248,42 @@ const agentUpdate = async (req, res) => {
       const referrers = await findConversingReferrers(agentId, { where: scopeWhereForUser(res.locals.user) });
       assertNotDelegateWithResult({ label: agent.name || agentId, agent: resulting, referrers });
     }
-    await agent.update({ name, description, prompt, promptMetadata, options, functions, mcpServers, keys, modelName, type });
-    req.log.info({ ...agent.dataValues, keys: undefined }, 'Agent updated');
-    res.send({ ...agent.dataValues, keys: undefined });
+    const values = Object.fromEntries(
+      Object.entries({ name, description, prompt, promptMetadata, options, functions, mcpServers, keys, modelName, type })
+        .filter(([, value]) => value !== undefined));
+    const saved = await writeAfterChecks('agent', async (attempt) => {
+      const read = attempt === 1 ? agent : await Agent.findOne({ where: agentWhere(req, res) });
+      if (!read) return null;
+      const checked = checkedSnapshot(read);
+      // The checks run here, before the transaction: they may ask a voice vendor for its list.
+      read.set(values);
+      await checkAsSave(read);
+      return Agent.sequelize.transaction(async (transaction) => {
+        const { agent: current, set } = await readForWrite(agentWhere(req, res), checked.agentSetId, transaction);
+        if (!current) return null;
+        if (agentChangedSince(current, checked)) throw new RowsChanged();
+        const before = agentSnapshot(current);
+        current.set(values);
+        const changed = agentChangedSince(current, before);
+        if (changed) raiseVersion(current);
+        await current.save({ transaction, validate: false });
+        if (changed && set) {
+          raiseVersion(set);
+          await set.save({ transaction });
+        }
+        return current;
+      });
+    });
+    if (!saved) {
+      throw new Error(`Agent with ID ${agentId} not found`);
+    }
+    req.log.info({ ...saved.dataValues, keys: undefined }, 'Agent updated');
+    res.send({ ...saved.dataValues, keys: undefined });
   }
   catch (err) {
+    if (err instanceof WriteRaceError) {
+      return res.status(err.status).send(err.body);
+    }
     req.log.error(err);
     if (err instanceof AgentSetValidationError) {
       return res.status(400).send({ message: err.message });
@@ -299,6 +359,9 @@ agentUpdate.apiDoc = {
             type: 'object',
             description: 'Agent information',
             properties: {
+              version: {
+                $ref: '#/components/schemas/EditVersion'
+              },
               id: {
                 description: "Agent unique ID",
                 type: "string",
@@ -336,6 +399,10 @@ agentUpdate.apiDoc = {
         }
       }
     },
+    409: {
+      description: '`write_conflict`: the agent\'s model, type, options, functions, prompt metadata, MCP servers or set changed while this write was being checked, on each of three tries. Nothing was written. Send it again.',
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
+    },
     default: {
       description: 'An error occurred',
       content: {
@@ -359,19 +426,35 @@ const agentDelete = async (req, res) => {
   if (!requirePermission(res, 'agent', 'delete')) return;
   req.log.info({ id: agentId }, 'Agent delete called');
   try {
-    const agent = await Agent.findOne({ where: agentWhere(req, res) });
-    if (!agent) {
+    const deleted = await writeAfterChecks('agent', async () => {
+      const read = await Agent.findOne({ where: agentWhere(req, res), attributes: ['id', 'agentSetId'] });
+      if (!read) return false;
+      return Agent.sequelize.transaction(async (transaction) => {
+        const { agent, set } = await readForWrite(agentWhere(req, res), read.agentSetId, transaction);
+        if (!agent) return false;
+        if ((agent.agentSetId ?? null) !== (read.agentSetId ?? null)) throw new RowsChanged();
+        // Fail closed: an agent still answering a number/registration must be
+        // undeployed before it can be deleted (cascade would silently disconnect).
+        await assertAgentsNotWired([agent], { transaction });
+        await agent.destroy({ transaction });
+        if (set) {
+          raiseVersion(set);
+          await set.save({ transaction });
+        }
+        return true;
+      });
+    });
+    if (!deleted) {
       return res.status(404).send({ message: `Agent with ID ${agentId} not found` });
     }
-    // Fail closed: an agent still answering a number/registration must be
-    // undeployed before it can be deleted (cascade would silently disconnect).
-    await assertAgentsNotWired([agent]);
-    await agent.destroy();
     res.status(200).send();
   }
   catch (err) {
     if (err instanceof WiredListenerError) {
       return res.status(err.status).send({ message: err.message });
+    }
+    if (err instanceof WriteRaceError) {
+      return res.status(err.status).send(err.body);
     }
     res.status(404).send(errorBody(err, `Agent with ID ${agentId} not found`));
     req.log.error(err, 'deleting instance');
@@ -398,7 +481,8 @@ agentDelete.apiDoc = {
       description: 'Deleted Agent.',
     },
     409: {
-      description: 'The agent still has a phone number or SIP registration listening on it — undeploy first.',
+      description: `The agent still has a phone number or SIP registration listening on it: undeploy first.
+                    Or \`write_conflict\`: the agent changed while this write was being checked, on each of three tries. Nothing was deleted. Send it again.`,
       content: {
         'application/json': {
           schema: {

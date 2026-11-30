@@ -13,9 +13,15 @@ function upgradedRows() {
 }
 
 describe('guarded schema steps', () => {
-  test('registrar HA1, the phone system, brands, phone provisioning, the outbound policy, call redaction, the extension charge, phone resync, emergency records and transcript speakers, in version order', () => {
+  test('registrar HA1, the phone system, brands, phone provisioning, the outbound policy, call redaction, the extension charge, phone resync, emergency records, transcript speakers and edit versions, in version order', () => {
     expect(Object.entries(GUARDED_STEPS).map(([name, step]) => [name, step.version]))
-      .toEqual([['registrarHA1', 72], ['phoneSystem', 73], ['brands', 74], ['phoneProvisioning', 76], ['outboundPolicy', 77], ['callRedaction', 78], ['extensionCharge', 79], ['phoneResync', 80], ['emergencyRecords', 81], ['transcriptSpeaker', 82]]);
+      .toEqual([['registrarHA1', 72], ['phoneSystem', 73], ['brands', 74], ['phoneProvisioning', 76], ['outboundPolicy', 77], ['callRedaction', 78], ['extensionCharge', 79], ['phoneResync', 80], ['emergencyRecords', 81], ['transcriptSpeaker', 82], ['editVersions', 84]]);
+  });
+
+  test('a schema 83 database lacks only the edit versions step', () => {
+    const rows = upgradedRows().filter((row) => !(['agent_sets', 'agents'].includes(row.table_name) && row.column_name === 'version'));
+    for (const step of Object.keys(GUARDED_STEPS).filter((name) => name !== 'editVersions')) expect(missingParts(step, rows)).toEqual([]);
+    expect(missingParts('editVersions', rows)).toEqual(['agent_sets.version', 'agents.version']);
   });
 
   test('a schema 81 database lacks only the transcript speaker step', () => {

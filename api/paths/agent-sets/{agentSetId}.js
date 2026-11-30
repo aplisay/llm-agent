@@ -1,7 +1,7 @@
 import { Agent, AgentSet } from '../../../lib/database.js';
 import { scopeWhereForUser } from '../../../lib/scope.js';
 import { validateSetLabels } from '../../../lib/agent-set-labels.js';
-import { reconcileMembers, renderSet, sendAgentSetError } from '../agent-sets.js';
+import { renderSet, sendAgentSetError, writeSet } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import { assertAgentsNotWired, WiredListenerError } from '../../../lib/deployment-guard.js';
 
@@ -79,21 +79,13 @@ const agentSetUpdate = async (req, res) => {
   const user = res.locals.user;
 
   try {
-    const set = await AgentSet.findOne({ where: { id: agentSetId, ...scopeWhereForUser(user) } });
-    if (!set) {
+    const byLabel = validateSetLabels(agents);
+    const written = await writeSet({ setId: agentSetId, user, name, description, byLabel });
+    if (!written) {
       return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
     }
-    const byLabel = validateSetLabels(agents);
-    await AgentSet.sequelize.transaction(async (transaction) => {
-      await set.update({
-        ...(name !== undefined && { name }),
-        ...(description !== undefined && { description })
-      }, { transaction });
-      const existing = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
-      await reconcileMembers({ set, byLabel, existing, user, transaction });
-    });
-    log.info({ setId: set.id, labels: [...byLabel.keys()] }, 'agent set updated');
-    res.send(await renderSet(set.id, user));
+    log.info({ setId: agentSetId, labels: [...byLabel.keys()] }, 'agent set updated');
+    res.send(written.set);
   }
   catch (err) {
     sendAgentSetError(req, res, err);
@@ -138,7 +130,10 @@ agentSetUpdate.apiDoc = {
       }
     },
     409: {
-      description: 'A member removed by this document still has a phone number or SIP registration listening on it — undeploy first.',
+      description: `A member removed by this document still has a phone number or SIP registration listening on it:
+                    undeploy first. Or \`write_conflict\`: a member was added or removed, or a member's model, type, options,
+                    functions, prompt metadata, MCP servers or label changed, while this write was being checked, on each
+                    of three tries. Nothing was written. Send it again.`,
       content: {
         'application/json': {
           schema: {
@@ -164,17 +159,24 @@ const agentSetDelete = async (req, res) => {
   if (!requirePermission(res, 'agentSet', 'delete')) return;
   const { agentSetId } = req.params;
   try {
-    const set = await AgentSet.findOne({ where: { id: agentSetId, ...scopeWhereForUser(res.locals.user) } });
-    if (!set) {
-      return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
-    }
-    await AgentSet.sequelize.transaction(async (transaction) => {
+    // The set row is locked before its members, in the same order as every other write to a set.
+    const deleted = await AgentSet.sequelize.transaction(async (transaction) => {
+      const set = await AgentSet.findOne({
+        where: { id: agentSetId, ...scopeWhereForUser(res.locals.user) },
+        transaction,
+        lock: transaction.LOCK.UPDATE
+      });
+      if (!set) return false;
       const members = await Agent.findAll({ where: { agentSetId: set.id }, transaction });
       // Fail closed: never cascade a live number/registration away with the set.
       await assertAgentsNotWired(members, { transaction });
       await Agent.destroy({ where: { agentSetId: set.id }, transaction });
       await set.destroy({ transaction });
+      return true;
     });
+    if (!deleted) {
+      return res.status(404).send({ message: `Agent set with ID ${agentSetId} not found` });
+    }
     log.info({ setId: agentSetId }, 'agent set deleted');
     res.status(200).send();
   }

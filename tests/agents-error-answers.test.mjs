@@ -98,9 +98,9 @@ describe('agents routes error answers', () => {
   });
 
   test('PUT /agents/{agentId} answers a validation error with its messages, not the row or value', async () => {
-    jest.spyOn(Agent, 'findOne').mockResolvedValue({
-      name: 'Example', dataValues: {}, update: async () => { throw validationError(); },
-    });
+    const row = Agent.build({ name: 'Example', modelName: 'example:model', prompt: 'Hello' }, { isNewRecord: false });
+    row.validate = async () => { throw validationError(); };
+    jest.spyOn(Agent, 'findOne').mockResolvedValue(row);
     const res = makeRes();
     await item.PUT({ params: { agentId: randomUUID() }, body: { prompt: 'Hello' }, query: {}, log }, res);
     expect(res.statusCode).toBe(400);

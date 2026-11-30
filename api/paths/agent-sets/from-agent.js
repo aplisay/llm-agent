@@ -13,6 +13,9 @@ import { Agent, AgentSet } from '../../../lib/database.js';
 import { scopeWhereForUser } from '../../../lib/scope.js';
 import { renderSet, sendAgentSetError } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
+import {
+  checkedSnapshot, agentChangedSince, raiseVersion, checkAsSave, RowsChanged, writeAfterChecks,
+} from '../../../lib/edit-versions.js';
 
 let log;
 
@@ -36,32 +39,33 @@ const agentSetFromAgent = async (req, res) => {
   const { agentId, name } = req.body;
   const user = res.locals.user;
 
+  const where = { id: agentId, ...scopeWhereForUser(user) };
+  const refuse = (statusCode, message) => Object.assign(new Error(message), { statusCode });
   try {
-    const set = await AgentSet.sequelize.transaction(async (transaction) => {
-      const agent = await Agent.findOne({
-        where: { id: agentId, ...scopeWhereForUser(user) },
-        transaction,
+    const set = await writeAfterChecks('agent', async () => {
+      const read = await Agent.findOne({ where });
+      if (!read) throw refuse(404, `Agent with ID ${agentId} not found`);
+      if (read.agentSetId) throw refuse(409, 'Agent is already a member of a set');
+      const checked = checkedSnapshot(read);
+      const label = labelFor(name || read.name);
+      // The checks run here, before the transaction: they may ask a voice vendor for its list.
+      read.set({ label });
+      await checkAsSave(read);
+      return AgentSet.sequelize.transaction(async (transaction) => {
+        // FOR UPDATE: the move writes agent_set_id and label, which a unique index covers.
+        const agent = await Agent.findOne({ where, transaction, lock: transaction.LOCK.UPDATE });
+        if (!agent) throw refuse(404, `Agent with ID ${agentId} not found`);
+        if (agentChangedSince(agent, checked)) throw new RowsChanged();
+        const created = await AgentSet.create({
+          name: name || agent.name || 'Agent set',
+          userId: user.id,
+          organisationId: user.organisationId ?? null,
+        }, { transaction });
+        agent.set({ agentSetId: created.id, label });
+        raiseVersion(agent);
+        await agent.save({ transaction, validate: false });
+        return created;
       });
-      if (!agent) {
-        const err = new Error(`Agent with ID ${agentId} not found`);
-        err.statusCode = 404;
-        throw err;
-      }
-      if (agent.agentSetId) {
-        const err = new Error('Agent is already a member of a set');
-        err.statusCode = 409;
-        throw err;
-      }
-      const created = await AgentSet.create({
-        name: name || agent.name || 'Agent set',
-        userId: user.id,
-        organisationId: user.organisationId ?? null,
-      }, { transaction });
-      await agent.update(
-        { agentSetId: created.id, label: labelFor(name || agent.name) },
-        { transaction },
-      );
-      return created;
     });
     log.info({ setId: set.id, agentId }, 'agent set created from existing agent');
     res.send(await renderSet(set.id, user));
@@ -115,7 +119,7 @@ agentSetFromAgent.apiDoc = {
       }
     },
     409: {
-      description: 'The agent already belongs to a set.',
+      description: `The agent already belongs to a set. Or \`write_conflict\`: the agent's model, type, options, functions, prompt metadata, MCP servers or set changed while this write was being checked, on each of three tries. Nothing was written. Send it again.`,
       content: {
         'application/json': {
           schema: {
