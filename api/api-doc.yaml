@@ -242,6 +242,11 @@ components:
            agent through a `subagent` builtin function) and returns its work product by calling a builtin `result`
            platform function. Text agents use `text:`-prefixed model names (e.g. `text:openai/gpt-4o`) and is defaulted
            from the model name when omitted.
+
+        A write that changes the type answers 400, and writes nothing, while another agent or a listener refers to the
+        agent in a way that needs the type it has: a `transfer_agent` function, a hand-back `bridgedTransferToAgent` agent
+        or a listener on the agent needs `interactive-audio`; a `subagent` or `delegate` function or a hand-back
+        `summaryAgent` needs `text`. The message names each referrer the caller can read.
       enum: ["interactive-audio", "text"]
       default: interactive-audio
       example: interactive-audio

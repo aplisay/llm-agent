@@ -13,6 +13,10 @@ import {
   assertNotConversingTarget,
   assertNotDelegateWithResult,
   unusableDelegateResults,
+  AGENT_TYPES,
+  agentKind,
+  findKindReferrers,
+  assertKindChangeAllowed,
   AgentSetValidationError
 } from '../../lib/agent-set-labels.js';
 import { isDecisionModelName } from '../../lib/decision-limits.js';
@@ -193,6 +197,19 @@ export async function reconcileMembers({ set, byLabel, existing = [], user, tran
     if (!isDecisionModelName(agent.modelName)) continue;
     const referrers = await findConversingReferrers(agent.id, { where: scopeWhereForUser(user), transaction, excludeAgentIds: writtenIds });
     assertNotConversingTarget({ label, referrers });
+  }
+  // A member may not change type while an agent this document does not rewrite, or a listener, needs the old one.
+  const retyped = members
+    .filter(({ agent }) => !agent.isNewRecord && AGENT_TYPES.includes(agent.type))
+    .map(({ label, agent }) => ({ label, agent, from: agentKind({ type: snapshots.get(agent.id).type }) }))
+    .filter(({ agent, from }) => agent.type !== from);
+  if (retyped.length) {
+    const referrers = await findKindReferrers(retyped.map(({ agent }) => agent.id), {
+      where: scopeWhereForUser(user), transaction, excludeAgentIds: writtenIds, removedAgentIds: removedIds,
+    });
+    for (const { label, agent, from } of retyped) {
+      assertKindChangeAllowed({ label, from, to: agent.type, referrers: referrers.get(agent.id) });
+    }
   }
   // A GPT-Live member's `delegate` target inside the set must not declare a
   // function the voice member also declares (docs/gpt-live.md). Untouched

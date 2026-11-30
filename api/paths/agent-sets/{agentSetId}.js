@@ -153,6 +153,13 @@ agentSetUpdate.apiDoc = {
         }
       }
     },
+    400: {
+      description: `The document is not valid, and nothing was written. Among the reasons: a member's \`type\` changes
+        while an agent this document does not rewrite (a member it leaves out of a patch, or an agent outside the set) or a
+        listener refers to that member in a way that needs the type it has. Members the document rewrites are checked
+        against their new definitions. The message names each referrer you can read.`,
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
+    },
     ...versionErrorResponses,
     default: {
       description: 'An error occurred',

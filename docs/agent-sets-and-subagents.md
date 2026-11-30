@@ -235,6 +235,23 @@ agent; `subagent` must target a `text` agent; static UUID targets are checked
 for existence and tenancy at create/update time (this applies to plain
 `POST /agents` too).
 
+The same rule holds from the other side. A write that changes an agent's
+`type` answers 400, and writes nothing, while something refers to the agent in
+a way that needs the type it has. A `transfer_agent` function, a hand-back
+`bridgedTransferToAgent` agent (on an agent or as a listener's override) and a
+listener on the agent itself need `interactive-audio`. A `subagent` or
+`delegate` function and a hand-back `summaryAgent` need `text`. The message
+names each referring agent and listener, so you can change or remove those
+references first. It applies to `PUT /agents/{id}` and to every set write,
+including the set builder's saves. A set write is judged on the set as it will
+be after the write: members it leaves alone and agents outside the set count,
+and a write that changes a member's type and drops the references to it in
+the same document is taken. Only agents and listeners the caller can read are
+counted and named. A change that keeps the type, or one with nothing referring
+to the agent, is taken. A delete is not checked. Two writes sent at the same
+instant, one adding a reference and one changing the target's type, can each
+pass its own check, and both are taken.
+
 ### Versions: writes from more than one place
 
 A set can be written from more than one place at once: two browser tabs, a
