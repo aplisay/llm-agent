@@ -308,6 +308,27 @@ describe('row locks of agent and agent set writes', () => {
     expect((await AgentSet.findByPk(set.id)).version).toBe(3);
   });
 
+  test('many writes at once that change only the prompt, some sending the options as they are, are all taken', async () => {
+    const BURST = 40;
+    const solo = await createAgent('Solo');
+    const options = { recording: { key: 'made-up-recording-key', url: 'gs://bucket/prefix' } };
+    expect((await call(routes.putAgent, { options }, { agentId: solo.id })).statusCode).toBe(200);
+    const set = await createTeam();
+    const billing = set.agents.find((a) => a.label === 'billing');
+    const owner = { userId: user.id, organisationId: user.organisationId };
+    const prompts = Array.from({ length: BURST }, (_, i) => `Prompt ${i}.`);
+    const results = await Promise.all([
+      ...prompts.map((prompt) => call(routes.putAgent, { prompt, options }, { agentId: solo.id })),
+      ...prompts.map((prompt) => call(routes.putAgent, { prompt }, { agentId: billing.id })),
+      ...prompts.map((prompt) => patchAgentSetForAgent(set.id, { agents: [{ label: 'reception', prompt }] }, owner)
+        .then(() => ({ statusCode: 200 }), (err) => ({ statusCode: err.status, body: err.message }))),
+    ]);
+    expect(results.filter((r) => r.statusCode !== 200).map((r) => r.body)).toEqual([]);
+    expect((await Agent.findByPk(solo.id)).version).toBe(2 + BURST);
+    expect((await Agent.findByPk(billing.id)).version).toBe(1 + BURST);
+    expect((await AgentSet.findByPk(set.id)).version).toBe(1 + 2 * BURST);
+  });
+
   test('a call row for a set-less agent is made while a write to that agent holds its row', async () => {
     const solo = await createAgent('Solo');
     let release;
