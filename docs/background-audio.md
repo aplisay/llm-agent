@@ -244,9 +244,8 @@ suppression alone is not a guarantee that playback echo is removed; see LiveKit'
    the sound stops during a transfer and that the incoming agent's setting
    applies on handover. Make another new call after each configuration change.
 
-For local LiveKit calls, the quickstart's browser test page plays both speech
-and background tracks. For Pipecat, use your existing browser client or phone
-route; that test page supports LiveKit only.
+For local LiveKit calls, the browser test in the quickstart's web app plays
+both speech and background tracks. For Pipecat, use a phone route.
 
 ## Troubleshooting
 

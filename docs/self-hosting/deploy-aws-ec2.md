@@ -8,7 +8,7 @@ status: current
 # Deploy on AWS (one EC2 instance)
 
 This puts the whole compose bundle on one EC2 instance: the API server,
-PostgreSQL, a LiveKit server, the LiveKit worker and the test page. It is the
+PostgreSQL, a LiveKit server, the LiveKit worker and the web app. It is the
 "single VM" layout. It suits a trial, a pilot or a small private deployment.
 
 Last verified on 2026-11-13, on a new AWS account, with the `next` branch,
@@ -185,14 +185,14 @@ docker compose up -d
 ## 6. Reach it from your computer
 
 The bundle listens on the instance's loopback address only. Nothing is open
-to the internet except SSH from your address. To use the API and the test
-page from your computer, open a tunnel:
+to the internet except SSH from your address. To use the API and the web
+app from your computer, open a tunnel:
 
 ```shell
 ssh -i ~/.ssh/id_ed25519 -L 4000:localhost:4000 -L 8080:localhost:8080 ubuntu@<public IP>
 ```
 
-While that is open, `http://localhost:4000/api/health` and the test page at
+While that is open, `http://localhost:4000/api/health` and the web app at
 `http://localhost:8080` work on your computer. Carry on with "Talk to an
 agent" in the [local quickstart](quickstart-local.md).
 

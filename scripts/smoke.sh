@@ -1,7 +1,8 @@
 #!/bin/sh
 # Level 1 smoke test of the compose stack, with no provider key:
-#   setup, docker compose up, health, first API key, create a text agent on
-#   the stub model, one chat round trip over the WebSocket, tear down.
+#   setup, docker compose up, health, the web app, first API key, create a
+#   text agent on the stub model, one chat round trip over the WebSocket,
+#   tear down.
 # The same script runs in CI (.github/workflows/smoke.yml).
 #
 #   scripts/smoke.sh               # build, test, tear down
@@ -49,6 +50,12 @@ echo "ok"
 
 auth="Authorization: Bearer $KEY"
 json="Content-Type: application/json"
+
+step "Web app"
+UI=http://localhost:${UI_PORT:-8080}
+curl -fsS "$UI/" | grep -qi '<div id="root"' || fail "the web app does not serve its page at $UI"
+curl -fsS "$UI/api/health" | grep -q '"status":"ok"' || fail "the web app does not pass /api/ to the API"
+echo "the page loads and /api/ reaches the API"
 
 step "First API key"
 models=$(curl -fsS -H "$auth" "$API/api/models") || fail "GET /api/models with the bootstrap key"

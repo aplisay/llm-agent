@@ -84,7 +84,7 @@ Ready. Start the stack with:
 Then:
   API          http://localhost:$API_PORT/api
   Health       http://localhost:$API_PORT/api/health
-  Test page    http://localhost:$UI_PORT
+  Web app      http://localhost:$UI_PORT  (sign in with the API key)
   API key      $(current BOOTSTRAP_API_KEY)
                (BOOTSTRAP_API_KEY in .env; it works once the API has started)
 

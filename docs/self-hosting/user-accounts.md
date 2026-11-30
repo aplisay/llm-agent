@@ -14,6 +14,10 @@ Turn on user accounts when several people need their own sign-in. Each person
 then signs in to a front end with an email and password. API keys keep working
 beside accounts.
 
+The front end is the web app in the compose stack, at
+`http://localhost:<UI_PORT>` (8080 by default). Its code is
+[aplisay/frontend](https://github.com/aplisay/frontend).
+
 ## Turn accounts on (compose)
 
 ```shell

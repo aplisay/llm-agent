@@ -36,14 +36,17 @@ like payment credentials.
       7882/udp for LiveKit media, and the SIP and RTP ports if you take phone
       calls.
 - [ ] PostgreSQL is not published. The compose stack does not publish it.
-- [ ] The test page on port 8080 is not reachable from outside. It is for
-      development only. The `edge` profile does not expose it.
+- [ ] The web app on port 8080 is not published directly. It speaks plain
+      HTTP. The `edge` profile does not expose it: put your own TLS proxy in
+      front of it. If the server has user accounts, see
+      [user-accounts.md](user-accounts.md) for the origins to set.
+- [ ] The `test-page` profile is not running. It is for development only.
 - [ ] Port 4000 is not published directly. Leave `APLISAY_BIND` at its default
       when the edge fronts the API.
 
 A browser app on your own domain cannot call the API directly today: the
 allowed cross-origin list is fixed in `index.mjs`. Serve the app and the API
-from one origin through your reverse proxy, as the test page does.
+from one origin through your reverse proxy, as the web app's container does.
 
 ## Users and keys
 
