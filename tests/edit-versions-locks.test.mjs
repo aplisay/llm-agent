@@ -1,7 +1,9 @@
 import { jest } from '@jest/globals';
 import { setupRealDatabase, teardownRealDatabase, Agent, AgentSet, Call, User, Organisation } from './setup/database-test-wrapper.js';
 import { randomUUID } from 'crypto';
+import { readFile } from 'fs/promises';
 import { CHECKED_AGENT_FIELDS } from '../lib/edit-versions.js';
+import { usesOf, declarationIn } from './lib/row-reads.js';
 
 /**
  * The row locks a write to an agent or an agent set takes, and their order.
@@ -258,6 +260,51 @@ describe('row locks of agent and agent set writes', () => {
     }
     const notWritten = ['id', 'userId', 'organisationId', 'version', 'createdAt', 'updatedAt'];
     const readByChecks = Object.keys(Agent.getAttributes()).filter((field) => !notWritten.includes(field) && read.has(field));
+    expect([...CHECKED_AGENT_FIELDS].sort()).toEqual([...new Set([...readByChecks, 'label', 'agentSetId'])].sort());
+  });
+
+  test('the fields compared under the lock are the fields any branch of the checks reads, found from their source', async () => {
+    const source = await readFile(new URL('../lib/database.js', import.meta.url), 'utf8');
+    const attributes = Agent.getAttributes();
+    const read = new Set();
+    const unknown = [];
+    const todo = Object.values(Agent.options.validate).map((check) => ({ what: `the check ${check.name}`, body: check.toString(), self: 'this' }));
+    for (const [field, attribute] of Object.entries(attributes)) {
+      for (const [name, check] of Object.entries(attribute.validate || {})) {
+        if (typeof check === 'function') todo.push({ what: `the ${field} check ${name}`, body: check.toString(), self: 'this' });
+      }
+    }
+    const queued = new Set();
+    const readField = (field) => {
+      read.add(field);
+      if (attributes[field].get && !queued.has(`get ${field}`)) {
+        queued.add(`get ${field}`);
+        todo.push({ what: `the ${field} getter`, body: attributes[field].get.toString(), self: 'this' });
+      }
+    };
+    while (todo.length) {
+      const { what, body, self } = todo.shift();
+      const uses = usesOf(body, self);
+      for (const member of uses.members) {
+        if (attributes[member]) readField(member);
+        else if (member !== 'isNewRecord') unknown.push(`${what}: ${self}.${member}`);
+      }
+      for (const { method, arg } of uses.calls) {
+        if (['get', 'getDataValue', 'previous', 'changed'].includes(method) && attributes[arg]) readField(arg);
+        else unknown.push(`${what}: ${self}.${method}('${arg}')`);
+      }
+      for (const name of uses.handedTo.filter((name) => !queued.has(name))) {
+        queued.add(name);
+        const helper = declarationIn(source, name);
+        if (!helper) unknown.push(`${what} hands the row to ${name}, which lib/database.js does not declare`);
+        else if (helper.fields) helper.fields.forEach((field) => (attributes[field] ? readField(field) : unknown.push(`${name} takes ${field}`)));
+        else todo.push({ what: name, body: helper.body, self: helper.param });
+      }
+      unknown.push(...uses.other.map((use) => `${what}: ${use}`));
+    }
+    expect(unknown).toEqual([]);
+    const notWritten = ['id', 'userId', 'organisationId', 'version', 'createdAt', 'updatedAt'];
+    const readByChecks = [...read].filter((field) => !notWritten.includes(field));
     expect([...CHECKED_AGENT_FIELDS].sort()).toEqual([...new Set([...readByChecks, 'label', 'agentSetId'])].sort());
   });
 
