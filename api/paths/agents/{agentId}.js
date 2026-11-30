@@ -16,6 +16,7 @@ import { isModelAllowed } from '../../../lib/auth/model-access.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import {
   agentSnapshot,
+  checkedSnapshot,
   agentChangedSince,
   raiseVersion,
   assertVersionsReady,
@@ -75,19 +76,23 @@ function assertBase(agent, baseVersion) {
   }
 }
 
-const versionResponses = (verb) => ({
-  409: {
-    description: `\`version_conflict\`: \`baseVersion\` is not the agent's current version, so nothing was ${verb}.${verb === 'deleted'
-      ? ' Otherwise the agent still has a phone number or SIP registration listening on it: undeploy first.' : ''}
-      Or \`write_conflict\`: the agent changed while this write was being checked, on each of three tries. Nothing was ${verb}.
-      Send it again.`,
-    content: { 'application/json': { schema: { $ref: '#/components/schemas/VersionConflict' } } }
-  },
-  503: {
-    description: '`versions_not_ready`: `baseVersion` was given, and the database lacks the upgrade that adds versions.',
-    content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
-  }
-});
+const versionResponses = (verb) => {
+  const deleting = verb === 'deleted';
+  const raced = deleting ? 'the agent' : 'the agent\'s model, type, options, functions, prompt metadata, MCP servers or set';
+  return {
+    409: {
+      description: `\`version_conflict\`: \`baseVersion\` is not the agent's current version, so nothing was ${verb}.${deleting
+        ? ' Otherwise the agent still has a phone number or SIP registration listening on it: undeploy first.' : ''}
+        Or \`write_conflict\`: ${raced} changed while this write was being checked, on each of three tries.
+        Nothing was ${verb}. Send it again.`,
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/VersionConflict' } } }
+    },
+    503: {
+      description: '`versions_not_ready`: `baseVersion` was given, and the database lacks the upgrade that adds versions.',
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
+    }
+  };
+};
 
 const agentGet = async (req, res) => {
   let { agentId } = req.params;
@@ -283,7 +288,7 @@ const agentUpdate = async (req, res) => {
       const read = attempt === 1 ? agent : await Agent.findOne({ where: agentWhere(req, res) });
       if (!read) return null;
       assertBase(read, baseVersion);
-      const checked = agentSnapshot(read);
+      const checked = checkedSnapshot(read);
       // The checks run here, before the transaction: they may ask a voice vendor for its list.
       read.set(values);
       await checkAsSave(read);
@@ -292,8 +297,9 @@ const agentUpdate = async (req, res) => {
         if (!current) return null;
         assertBase(current, baseVersion);
         if (agentChangedSince(current, checked)) throw new RowsChanged();
+        const before = agentSnapshot(current);
         current.set(values);
-        const changed = agentChangedSince(current, checked);
+        const changed = agentChangedSince(current, before);
         if (changed) raiseVersion(current);
         await current.save({ transaction, validate: false });
         if (changed && set) {

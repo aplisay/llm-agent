@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import { setupRealDatabase, teardownRealDatabase, Agent, AgentSet, Call, User, Organisation } from './setup/database-test-wrapper.js';
 import { randomUUID } from 'crypto';
+import { CHECKED_AGENT_FIELDS } from '../lib/edit-versions.js';
 
 /**
  * The row locks a write to an agent or an agent set takes, and their order.
@@ -224,7 +225,8 @@ describe('row locks of agent and agent set writes', () => {
     let n = 0;
     jest.spyOn(Livekit, 'voices', 'get').mockImplementation(async () => {
       n += 1;
-      await sequelize.query('UPDATE agents SET prompt = :prompt WHERE id = :id', { replacements: { prompt: `Changed ${n}.`, id: solo.id } });
+      await sequelize.query("UPDATE agents SET options = jsonb_build_object('transferTone', jsonb_build_object('gapMs', :gap)) WHERE id = :id",
+        { replacements: { gap: n * 1000, id: solo.id } });
       return { ultravox: { 'en-GB': [{ name: 'Mark', gender: 'male' }] } };
     });
     const res = await call(routes.putAgent, { options: { tts: { voice: 'Mark' } } }, { agentId: solo.id });
@@ -232,6 +234,99 @@ describe('row locks of agent and agent set writes', () => {
     expect(res.body).toEqual({ code: 'write_conflict', message: 'The agent changed while this write was being checked. Send it again.' });
     expect(n).toBe(3);
     expect((await Agent.findByPk(solo.id)).options?.tts?.voice).toBeUndefined();
+  });
+
+  test('under its lock a write compares the fields its checks read, with label and set, and no others', async () => {
+    jest.spyOn(Livekit, 'voices', 'get').mockResolvedValue({ ultravox: { 'en-GB': [{ name: 'Mark', gender: 'male' }] } });
+    const agent = Agent.build({
+      name: 'Read', description: 'Every field set.', modelName: VOICE_MODEL, prompt: 'Hello.', userId: user.id, organisationId: user.organisationId,
+      options: { tts: { voice: 'Mark', speed: 1.1 }, transferTone: { frequency: 'low', gapMs: 1000 } },
+      functions: [{ name: 'end_call', implementation: 'builtin', platform: 'hangup', description: 'End the call', input_schema: { type: 'object', properties: {} } }],
+      keys: [{ name: 'CRM', in: 'header', header: 'X-Key', value: 'k1' }],
+    });
+    const read = new Set();
+    const recorded = (values) => new Proxy(values, {
+      get(target, key) {
+        if (typeof key === 'string') read.add(key);
+        return target[key];
+      },
+    });
+    agent.dataValues = recorded(agent.dataValues);
+    agent._previousDataValues = recorded(agent._previousDataValues);
+    for (const check of Object.values(Agent.options.validate)) {
+      await check.call(agent);
+    }
+    const notWritten = ['id', 'userId', 'organisationId', 'version', 'createdAt', 'updatedAt'];
+    const readByChecks = Object.keys(Agent.getAttributes()).filter((field) => !notWritten.includes(field) && read.has(field));
+    expect([...CHECKED_AGENT_FIELDS].sort()).toEqual([...new Set([...readByChecks, 'label', 'agentSetId'])].sort());
+  });
+
+  /** Holds `write` in its check while another write sends `meanwhile` to `agentId`, then lets it go on. */
+  async function raceHeldWrite(write, agentId, meanwhile) {
+    const vendor = silentVendor();
+    const held = write();
+    let other;
+    try {
+      await until(() => vendor.asked.mock.calls.length >= 1, 'the write to ask the vendor');
+      other = await call(routes.putAgent, meanwhile, { agentId });
+    }
+    finally {
+      vendor.release();
+    }
+    return { held: await held, other, checks: vendor.asked.mock.calls.length };
+  }
+
+  const voice = { options: { tts: { voice: 'Mark' } } };
+
+  test.each([
+    ['its prompt, name and description', 'once', 1, { prompt: 'Changed meanwhile.', name: 'Renamed', description: 'Described meanwhile.' }],
+    ['its options', 'twice', 2, { options: { transferTone: true } }],
+    ['its functions', 'twice', 2, { functions: [] }],
+  ])('an agent write held in its check while another write changes %s runs its checks %s', async (_, __, checks, meanwhile) => {
+    const solo = await createAgent('Solo');
+    const race = await raceHeldWrite(() => call(routes.putAgent, voice, { agentId: solo.id }), solo.id, meanwhile);
+    expect([race.other.statusCode, race.held.statusCode]).toEqual([200, 200]);
+    expect(race.checks).toBe(checks);
+    const after = await Agent.findByPk(solo.id);
+    expect(after.options.tts.voice).toBe('Mark');
+    expect(after.version).toBe(3);
+    if (meanwhile.prompt) expect([after.prompt, after.name]).toEqual([meanwhile.prompt, meanwhile.name]);
+  });
+
+  test.each([
+    ['prompt', 'once', 1, { prompt: 'Reception, changed meanwhile.' }],
+    ['functions', 'twice', 2, { functions: [] }],
+  ])('a set write held in its check while another write changes a member\'s %s runs its checks %s', async (_, __, checks, meanwhile) => {
+    const set = await createTeam();
+    const owner = { userId: user.id, organisationId: user.organisationId };
+    const reception = set.agents.find((a) => a.label === 'reception');
+    const race = await raceHeldWrite(
+      () => patchAgentSetForAgent(set.id, { agents: [{ label: 'billing', ...voice }] }, owner), reception.id, meanwhile);
+    expect(race.other.statusCode).toBe(200);
+    expect(race.held.agents.find((a) => a.label === 'billing').options.tts.voice).toBe('Mark');
+    expect(race.checks).toBe(checks);
+    expect((await AgentSet.findByPk(set.id)).version).toBe(3);
+  });
+
+  test('many writes at once that change only the prompt, some sending the options as they are, are all taken', async () => {
+    const BURST = 40;
+    const solo = await createAgent('Solo');
+    const options = { recording: { key: 'made-up-recording-key', url: 'gs://bucket/prefix' } };
+    expect((await call(routes.putAgent, { options }, { agentId: solo.id })).statusCode).toBe(200);
+    const set = await createTeam();
+    const billing = set.agents.find((a) => a.label === 'billing');
+    const owner = { userId: user.id, organisationId: user.organisationId };
+    const prompts = Array.from({ length: BURST }, (_, i) => `Prompt ${i}.`);
+    const results = await Promise.all([
+      ...prompts.map((prompt) => call(routes.putAgent, { prompt, options }, { agentId: solo.id })),
+      ...prompts.map((prompt) => call(routes.putAgent, { prompt }, { agentId: billing.id })),
+      ...prompts.map((prompt) => patchAgentSetForAgent(set.id, { agents: [{ label: 'reception', prompt }] }, owner)
+        .then(() => ({ statusCode: 200 }), (err) => ({ statusCode: err.status, body: err.message }))),
+    ]);
+    expect(results.filter((r) => r.statusCode !== 200).map((r) => r.body)).toEqual([]);
+    expect((await Agent.findByPk(solo.id)).version).toBe(2 + BURST);
+    expect((await Agent.findByPk(billing.id)).version).toBe(1 + BURST);
+    expect((await AgentSet.findByPk(set.id)).version).toBe(1 + 2 * BURST);
   });
 
   test('a call row for a set-less agent is made while a write to that agent holds its row', async () => {
