@@ -16,6 +16,7 @@ import { isModelAllowed } from '../../../lib/auth/model-access.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import {
   agentSnapshot,
+  checkedSnapshot,
   agentChangedSince,
   raiseVersion,
   checkAsSave,
@@ -253,7 +254,7 @@ const agentUpdate = async (req, res) => {
     const saved = await writeAfterChecks('agent', async (attempt) => {
       const read = attempt === 1 ? agent : await Agent.findOne({ where: agentWhere(req, res) });
       if (!read) return null;
-      const checked = agentSnapshot(read);
+      const checked = checkedSnapshot(read);
       // The checks run here, before the transaction: they may ask a voice vendor for its list.
       read.set(values);
       await checkAsSave(read);
@@ -261,8 +262,9 @@ const agentUpdate = async (req, res) => {
         const { agent: current, set } = await readForWrite(agentWhere(req, res), checked.agentSetId, transaction);
         if (!current) return null;
         if (agentChangedSince(current, checked)) throw new RowsChanged();
+        const before = agentSnapshot(current);
         current.set(values);
-        const changed = agentChangedSince(current, checked);
+        const changed = agentChangedSince(current, before);
         if (changed) raiseVersion(current);
         await current.save({ transaction, validate: false });
         if (changed && set) {
@@ -398,7 +400,7 @@ agentUpdate.apiDoc = {
       }
     },
     409: {
-      description: '`write_conflict`: the agent changed while this write was being checked, on each of three tries. Nothing was written. Send it again.',
+      description: '`write_conflict`: the agent\'s model, type, options, functions, prompt metadata, MCP servers or set changed while this write was being checked, on each of three tries. Nothing was written. Send it again.',
       content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
     },
     default: {

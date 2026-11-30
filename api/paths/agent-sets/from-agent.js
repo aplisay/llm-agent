@@ -14,7 +14,7 @@ import { scopeWhereForUser } from '../../../lib/scope.js';
 import { renderSet, sendAgentSetError } from '../agent-sets.js';
 import { requirePermission } from '../../../lib/auth/permissions.js';
 import {
-  agentSnapshot, agentChangedSince, raiseVersion, checkAsSave, RowsChanged, writeAfterChecks,
+  checkedSnapshot, agentChangedSince, raiseVersion, checkAsSave, RowsChanged, writeAfterChecks,
 } from '../../../lib/edit-versions.js';
 
 let log;
@@ -46,7 +46,7 @@ const agentSetFromAgent = async (req, res) => {
       const read = await Agent.findOne({ where });
       if (!read) throw refuse(404, `Agent with ID ${agentId} not found`);
       if (read.agentSetId) throw refuse(409, 'Agent is already a member of a set');
-      const checked = agentSnapshot(read);
+      const checked = checkedSnapshot(read);
       const label = labelFor(name || read.name);
       // The checks run here, before the transaction: they may ask a voice vendor for its list.
       read.set({ label });
@@ -119,7 +119,7 @@ agentSetFromAgent.apiDoc = {
       }
     },
     409: {
-      description: `The agent already belongs to a set. Or \`write_conflict\`: the agent changed while this write was being checked, on each of three tries. Nothing was written. Send it again.`,
+      description: `The agent already belongs to a set. Or \`write_conflict\`: the agent's model, type, options, functions, prompt metadata, MCP servers or set changed while this write was being checked, on each of three tries. Nothing was written. Send it again.`,
       content: {
         'application/json': {
           schema: {
