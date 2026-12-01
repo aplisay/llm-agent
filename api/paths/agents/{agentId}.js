@@ -5,6 +5,10 @@ import {
   findConversingReferrers,
   assertNotConversingTarget,
   assertNotDelegateWithResult,
+  AGENT_TYPES,
+  agentKind,
+  findKindReferrers,
+  assertKindChangeAllowed,
   unusableDelegateResults,
   AgentSetValidationError,
 } from '../../../lib/agent-set-labels.js';
@@ -289,6 +293,11 @@ const agentUpdate = async (req, res) => {
       if (!read) return null;
       assertBase(read, baseVersion);
       const checked = checkedSnapshot(read);
+      if (AGENT_TYPES.includes(values.type) && values.type !== agentKind(read)) {
+        // The type compared under the lock is the one this check ran on.
+        const referrers = await findKindReferrers([read.id], { where: scopeWhereForUser(res.locals.user) });
+        assertKindChangeAllowed({ label: read.name || read.id, from: agentKind(read), to: values.type, referrers: referrers.get(read.id) });
+      }
       // The checks run here, before the transaction: they may ask a voice vendor for its list.
       read.set(values);
       await checkAsSave(read);
@@ -442,6 +451,15 @@ agentUpdate.apiDoc = {
           }
         }
       }
+    },
+    400: {
+      description: `The write is not valid, and nothing was written. Among the reasons: \`type\` changes while another
+        agent or a listener refers to this agent in a way that needs the type it has (a \`transfer_agent\` function or a
+        hand-back \`bridgedTransferToAgent\` agent needs \`interactive-audio\`; a \`subagent\` or \`delegate\` function or
+        a hand-back \`summaryAgent\` needs \`text\`; a listener on this agent needs \`interactive-audio\`). The message
+        names each referrer you can read: an agent by its name, a listener by the number or registration it answers, or
+        by the time it was made when it has neither. Change or remove those references first.`,
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
     },
     ...versionResponses('written'),
     default: {
