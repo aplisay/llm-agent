@@ -39,7 +39,8 @@ organisationId }`, so a test top-up from the billing page produces a valid event
 ### 1c. Nightly sweep scheduler (optional, Phase 5)
 Point a scheduler (cron / Cloud Scheduler) at `POST {llm-agent}/api/agent-db/sweep`
 with header `x-shared-token: $SHARED_API_TOKEN` (the internal token), body
-`{ "limit": 500, "maxBatches": 10 }`. Nightly is plenty.
+`{ "limit": 500, "maxBatches": 10 }`. Nightly is plenty. If the answer has
+`done: false`, call again with the same body plus the returned `cursor`.
 
 ## 2. Verification checklist
 

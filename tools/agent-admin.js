@@ -319,7 +319,7 @@ async function main() {
 
           if (now.getMonth() === 0) {
             // January - last month is December of previous year
-            lastMonth = new Date(Date.UTC(now.getUTCFullYear() - 1, 11, 0, 0, 0, 0));
+            lastMonth = new Date(Date.UTC(now.getUTCFullYear() - 1, 11, 1, 0, 0, 0));
             lastMonthEnd = new Date(Date.UTC(now.getUTCFullYear() - 1, 11, 31, 23, 59, 59));
           } else {
             // All other months
@@ -544,6 +544,83 @@ async function main() {
             }
           } catch (ledgerErr) {
             logger.error(ledgerErr, 'usage ledger query error');
+          }
+
+          // ---- Costs ----
+          // By billing time, as invoices are: the ledger above uses created_at,
+          //  so a call that started before --start shows there but not here.
+          try {
+            const principal = [];
+            const orgFilter = async (orgIds) => {
+              // Rows with no organisation belong to the org of their user. The
+              //  sweep attributes them; until then they would be left out.
+              const members = await User.findAll({ where: { organisationId: { [Op.in]: orgIds } }, attributes: ['id'] });
+              principal.push({
+                [Op.or]: [
+                  { organisationId: { [Op.in]: orgIds } },
+                  { organisationId: null, userId: { [Op.in]: members.map(u => u.id) } },
+                ]
+              });
+            };
+            if (options.orgId) await orgFilter([options.orgId]);
+            if (options.orgName) {
+              const orgs = await Organisation.findAll({ where: { name: { [Op.iLike]: `%${options.orgName}%` } }, attributes: ['id'] });
+              await orgFilter(orgs.map(o => o.id));
+            }
+            if (options.userId) principal.push({ userId: options.userId });
+            if (options.email) {
+              const users = await User.findAll({ where: { email: emailIs(options.email) }, attributes: ['id'] });
+              principal.push({ userId: { [Op.in]: users.map(u => u.id) } });
+            }
+            const billedAt = Sequelize.literal('COALESCE("UsageRecord"."billed_at", "UsageRecord"."created_at")');
+            const costs = await UsageRecord.findAll({
+              attributes: [
+                'technology', 'provider', 'detail', 'unit', 'finalised', 'costStatus', 'currency',
+                [Sequelize.fn('SUM', Sequelize.col('quantity')), 'quantity'],
+                [Sequelize.fn('COUNT', Sequelize.col('id')), 'meters'],
+                [Sequelize.fn('SUM', Sequelize.col('cost_micros')), 'costMicros'],
+              ],
+              where: {
+                [Op.and]: [
+                  ...principal,
+                  Sequelize.where(billedAt, { [Op.gte]: new Date(options.start), [Op.lte]: new Date(options.end) }),
+                ]
+              },
+              group: ['technology', 'provider', 'detail', 'unit', 'finalised', 'costStatus', 'currency'],
+              order: [['technology', 'ASC'], ['provider', 'ASC'], ['detail', 'ASC'], ['unit', 'ASC'], ['costStatus', 'ASC']],
+              raw: true,
+            });
+            // cost_micros is 1e-6 of the currency (lib/rates.js MICROS_PER_PENNY).
+            const money = (micros, currency) => `${(micros / 1e6).toFixed(4)} ${(currency || 'gbp').toUpperCase()}`;
+            const status = r => (r.finalised ? (r.costStatus || 'not costed') : 'not finalised');
+            const byStatus = {};
+            const totals = {};
+            console.log('--------------------------------');
+            console.log('Costs by billing time (billed_at, or created_at for a row never costed):');
+            if (!costs.length) {
+              console.log('  (no usage rows for this period)');
+            }
+            costs.forEach(r => {
+              const s = status(r);
+              const meters = Number(r.meters);
+              const cost = r.costMicros == null ? null : Number(r.costMicros);
+              byStatus[s] = byStatus[s] || { meters: 0, costMicros: 0 };
+              byStatus[s].meters += meters;
+              if (cost != null) {
+                byStatus[s].costMicros += cost;
+                totals[r.currency || 'gbp'] = (totals[r.currency || 'gbp'] || 0) + cost;
+              }
+              console.log(`  ${r.technology} | ${r.provider || '-'} | ${r.detail || '-'} | ${r.unit} | ${s}: ${Number(r.quantity)} (${meters} meters)${cost != null ? `, ${money(cost, r.currency)}` : ''}`);
+            });
+            if (costs.length) {
+              console.log('  Meters by status:');
+              Object.entries(byStatus).forEach(([s, v]) => console.log(`    ${s}: ${v.meters}`));
+              const currencies = Object.keys(totals);
+              if (!currencies.length) console.log('  Total cost: none of these rows has a cost');
+              currencies.forEach(c => console.log(`  Total cost: ${money(totals[c], c)}`));
+            }
+          } catch (costErr) {
+            logger.error(costErr, 'usage cost query error');
           }
 
           exit(0);

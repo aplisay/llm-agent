@@ -93,4 +93,40 @@ describe('Phase 5: billingBlocked enforcement + sweep endpoint', () => {
     expect(row.costStatus).toBe('matched');
     expect(Number(row.costMicros)).toBe(500000);
   });
+
+  const post = async (body) => {
+    const res = { statusCode: 200, body: undefined, status(c) { this.statusCode = c; return this; }, send(b) { this.body = b; return this; } };
+    await sweepPOST({ body, log: mockLogger }, res);
+    return res;
+  };
+
+  it('POST /agent-db/sweep answers done, or a cursor to carry on from', async () => {
+    const name = `${PREFIX}cursor`;
+    await RateCard.create({
+      name, startDate: new Date('2026-01-01Z'),
+      detail: { lines: [{ dim: 'audio-path', match: { technology: 'voice', provider: 'livekit', media: 'webrtc' }, unit: 'minute', priceMicros: 500000 }] },
+    });
+    await Organisation.update({ rateHistory: [{ name, startDate: '2026-01-01T00:00:00Z' }] }, { where: { id: orgId } });
+    for (let i = 0; i < 3; i += 1) {
+      await UsageRecord.create({
+        sessionId: randomUUID(), meterKey: randomUUID(), organisationId: orgId, userId, agentId,
+        technology: 'voice', provider: 'livekit', detail: 'livekit:ultravox/ultravox-v0.6',
+        unit: 'milliseconds', media: 'webrtc', quantity: 60000, finalised: true, billedAt: new Date('2026-02-01T00:00:00Z'),
+      });
+    }
+    const body = { organisationId: orgId, since: '2026-02-01T00:00:00Z', until: '2026-03-01T00:00:00Z', limit: 2 };
+
+    const first = await post(body);
+    expect(first.body).toMatchObject({ scanned: 2, costed: 2, costMicros: 1000000, done: false });
+    expect(first.body.cursor).toMatch(/^\d+$/);
+
+    const second = await post({ ...body, cursor: first.body.cursor });
+    expect(second.body).toMatchObject({ scanned: 1, costed: 1, costMicros: 500000, done: true, cursor: null });
+  });
+
+  it('POST /agent-db/sweep refuses a bad date or cursor', async () => {
+    expect((await post({ since: 'not a date' })).statusCode).toBe(400);
+    expect((await post({ since: '2026-03-01T00:00:00Z', until: '2026-02-01T00:00:00Z' })).statusCode).toBe(400);
+    expect((await post({ cursor: 'abc' })).statusCode).toBe(400);
+  });
 });

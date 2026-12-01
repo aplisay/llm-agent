@@ -686,4 +686,96 @@ describe('rates: settle + resolveRateCard + costUsageRow (DB-backed)', () => {
     expect((await row.reload()).costStatus).toBe(preview.status);
     expect(Number((await row.reload()).costMicros)).toBe(preview.costMicros);
   });
+
+  const WEBRTC_LINE = { dim: 'audio-path', match: { technology: 'voice', provider: 'livekit', media: 'webrtc' }, unit: 'minute', priceMicros: 500_000 };
+
+  // Walks every page the way a caller does: the next page starts after lastId.
+  const sweepAll = async (opts) => {
+    const total = { scanned: 0, costed: 0, costMicros: 0, finalised: 0, attributed: 0, pages: 0 };
+    let afterId;
+    for (;;) {
+      const page = await sweepUncostedRows({ ...opts, afterId });
+      for (const k of ['scanned', 'costed', 'costMicros', 'finalised', 'attributed']) total[k] += page[k];
+      total.pages += 1;
+      afterId = page.lastId;
+      if (page.done) return total;
+    }
+  };
+
+  // Rows that can never be priced stay unpriced and come first in id order.
+  // Before the cursor, a page full of them was read again on every call, so
+  // the sweep never reached a row it could price.
+  it('the cursor walks past rows that can never be priced', async () => {
+    await assignRate(`${PREFIX}cursor`, [WEBRTC_LINE], null);
+    const stuck = [];
+    for (let i = 0; i < 5; i += 1) {
+      stuck.push(await mkRow({ billedAt: new Date('2025-06-01T00:00:00Z'), costStatus: 'no_rate' }));
+    }
+    const priceable = await mkRow({ billedAt: new Date('2026-02-01T00:00:00Z'), costStatus: 'no_rate' });
+
+    const first = await sweepUncostedRows({ organisationId: orgId, limit: 3 });
+    expect(first).toMatchObject({ scanned: 3, costed: 0, done: false, lastId: String(stuck[2].id) });
+
+    const total = await sweepAll({ organisationId: orgId, limit: 3 });
+    expect(total).toMatchObject({ scanned: 6, costed: 1, costMicros: 500_000 });
+    expect((await priceable.reload()).costStatus).toBe('matched');
+    for (const r of stuck) expect((await r.reload()).costStatus).toBe('no_rate');
+  });
+
+  it('since, until and organisationId limit what the sweep reads', async () => {
+    const name = `${PREFIX}scope`;
+    await assignRate(name, [WEBRTC_LINE], null);
+    const otherOrgId = randomUUID();
+    await Organisation.create({ id: otherOrgId, name: 'Rates Other Org', rateHistory: [{ name, startDate: '2026-01-01T00:00:00Z' }] });
+    try {
+      const inside = await mkRow({ billedAt: new Date('2026-02-10T00:00:00Z') });
+      const before = await mkRow({ billedAt: new Date('2026-01-31T23:59:59Z') });
+      const atUntil = await mkRow({ billedAt: new Date('2026-03-01T00:00:00Z') });
+      const orphan = await mkRow({ organisationId: null, billedAt: new Date('2026-02-11T00:00:00Z') });
+      const other = await mkRow({ organisationId: otherOrgId, userId: null, billedAt: new Date('2026-02-10T00:00:00Z') });
+
+      const res = await sweepUncostedRows({
+        organisationId: orgId, since: '2026-02-01T00:00:00Z', until: '2026-03-01T00:00:00Z',
+      });
+      expect(res).toMatchObject({ scanned: 2, costed: 2, costMicros: 1_000_000, attributed: 1, done: true });
+      expect((await inside.reload()).costStatus).toBe('matched');
+      expect(await orphan.reload()).toMatchObject({ costStatus: 'matched', organisationId: orgId });
+      expect((await before.reload()).costStatus).toBeNull();
+      expect((await atUntil.reload()).costStatus).toBeNull();
+      expect((await other.reload()).costStatus).toBeNull();
+    } finally {
+      await UsageRecord.destroy({ where: { organisationId: otherOrgId } });
+      await Organisation.destroy({ where: { id: otherOrgId } });
+    }
+  });
+
+  it('a dry run walks every page, totals the cost it would write and writes nothing', async () => {
+    await assignRate(`${PREFIX}drywalk`, [WEBRTC_LINE], 10_000_000);
+    const rows = [];
+    for (let i = 0; i < 4; i += 1) rows.push(await mkRow({ billedAt: new Date('2026-02-01T00:00:00Z') }));
+
+    const total = await sweepAll({ organisationId: orgId, limit: 3, dryRun: true });
+    expect(total).toMatchObject({ scanned: 4, costed: 4, costMicros: 2_000_000, pages: 2 });
+    for (const r of rows) expect((await r.reload()).costStatus).toBeNull();
+    expect(Number((await Organisation.findByPk(orgId)).balance)).toBe(10_000_000);
+  });
+
+  it('abandoned meters in scope are finalised then priced; a dry run only counts them', async () => {
+    await assignRate(`${PREFIX}stalescope`, [WEBRTC_LINE], null);
+    const stale = await mkRow({ finalised: false, billedAt: new Date('2026-02-01T00:00:00Z') });
+    const live = await mkRow({ finalised: false, billedAt: new Date('2026-02-01T00:00:00Z') });
+    await UsageRecord.sequelize.query(
+      'UPDATE usage_records SET updated_at = :ts WHERE id = :id',
+      { replacements: { ts: new Date(Date.now() - (STALE_SESSION_HOURS + 1) * 3600_000), id: stale.id } },
+    );
+
+    const dry = await sweepUncostedRows({ organisationId: orgId, dryRun: true });
+    expect(dry).toMatchObject({ scanned: 1, finalised: 1, costed: 1 });
+    expect((await stale.reload()).finalised).toBe(false);
+
+    const real = await sweepUncostedRows({ organisationId: orgId });
+    expect(real).toMatchObject({ scanned: 1, finalised: 1, costed: 1 });
+    expect(await stale.reload()).toMatchObject({ finalised: true, costStatus: 'matched' });
+    expect(await live.reload()).toMatchObject({ finalised: false, costStatus: null });
+  });
 });

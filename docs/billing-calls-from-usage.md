@@ -235,12 +235,26 @@ or that you know why not. Convert to pence by dividing `costMicros` by
 
 **Pricing a row again.** The sweep (`POST /api/agent-db/sweep`, internal,
 `dryRun: true` first) prices finalised rows that have no price yet
-(`no_line`, `no_rate`, `errored` or never costed). It first finalises meters
-that have not changed for 24 hours (`USAGE_STALE_SESSION_HOURS`). Rows that
-are already `matched` are never priced again. To price a `no_line` row, add
-the missing line in a new version of the card that starts after the version
-that left it unpriced and at or before the row's `billedAt`, then run the
-sweep. Nothing in this repository runs the sweep on a schedule.
+(`no_line`, `no_rate`, `errored` or never costed). It also finalises meters
+that have not changed for 24 hours (`USAGE_STALE_SESSION_HOURS`), then prices
+them. Rows that are already `matched` are never priced again. To price a
+`no_line` row, add the missing line in a new version of the card that starts
+after the version that left it unpriced and at or before the row's
+`billedAt`, then run the sweep.
+
+The body can limit the sweep to one organisation (`organisationId`) and to a
+billing period (`since`, `until`, half open, on `billedAt` or `created_at`).
+One call reads at most `maxBatches` batches of `limit` rows and answers
+`done`. If `done` is false, call again with the same body plus the returned
+`cursor`. `costMicros` in the answer is the total the call priced (or, in a
+dry run, would price). Nothing in this repository runs the sweep on a
+schedule.
+
+```shell
+curl -s -X POST "$API/api/agent-db/sweep" \
+  -H "x-shared-token: $SHARED_API_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"organisationId":"<org id>","since":"2026-11-01T00:00:00Z","until":"2026-12-01T00:00:00Z","limit":2000,"maxBatches":10,"dryRun":true}'
+```
 
 ## The example card
 
