@@ -1,5 +1,5 @@
 import { setupRealDatabase, teardownRealDatabase, databaseStarted } from './setup/database-test-wrapper.js';
-import { buildRateComponents, STT_ENGINES, TTS_ENGINES, BUNDLED_TTS_PROVIDERS } from '../lib/rate-components.js';
+import { buildRateComponents, BRIDGE_STT_ENGINES, STT_ENGINES, TTS_ENGINES, BUNDLED_TTS_PROVIDERS } from '../lib/rate-components.js';
 import { resolveRowCost } from '../lib/rates.js';
 
 // Phase-3 catalogue: the priceable-component roster /api/rate-components advertises,
@@ -108,6 +108,28 @@ describe('rate-components catalogue', () => {
     expect(resolveRowCost(row, others).status).toBe('no_line');
     const own = { detail: { lines: [...others.detail.lines, line(byKey('stt-output:deepgram'), 'minute', 50000)] } };
     expect(resolveRowCost(row, own).costMicros).toBe(50000);
+  });
+
+  it('advertises the bridged-segment STT (options.bridgedTransferTranscribe) as its own stt-bridge component per engine', () => {
+    const bridge = comps.filter((c) => c.key.startsWith('stt-bridge:'));
+    expect(bridge.map((c) => c.match.provider).sort()).toEqual([...BRIDGE_STT_ENGINES].sort());
+    // The voiceblender gateway's native providers as well as the agent STT engines.
+    expect(BRIDGE_STT_ENGINES).toEqual(expect.arrayContaining([...STT_ENGINES, 'elevenlabs', 'azure']));
+    expect(byKey('stt-bridge:elevenlabs')).toEqual({
+      dim: 'stt', key: 'stt-bridge:elevenlabs', label: 'Bridged transfer STT · elevenlabs',
+      match: { technology: 'stt-bridge', provider: 'elevenlabs' }, units: ['minute', 'character'], available: true,
+    });
+    // …priced only by its own line, never by the stt or side STT lines.
+    const line = (comp, unit, priceMicros) => ({ dim: comp.dim, match: comp.match, unit, priceMicros });
+    const row = { technology: 'stt-bridge', provider: 'deepgram', detail: 'deepgram/nova-3', unit: 'milliseconds', quantity: 60000 };
+    const others = { detail: { lines: ['stt', 'stt-aux', 'stt-output'].map((t) => line(byKey(`${t}:deepgram`), 'minute', 100000)) } };
+    expect(resolveRowCost(row, others).status).toBe('no_line');
+    const own = { detail: { lines: [...others.detail.lines, line(byKey('stt-bridge:deepgram'), 'minute', 40000)] } };
+    expect(resolveRowCost(row, own).costMicros).toBe(40000);
+    // A voiceblender row names the provider only.
+    const native = { technology: 'stt-bridge', provider: 'elevenlabs', unit: 'milliseconds', quantity: 60000 };
+    const card = { detail: { lines: [line(byKey('stt-bridge:elevenlabs'), 'minute', 30000)] } };
+    expect(resolveRowCost(native, card).costMicros).toBe(30000);
   });
 
   it('an stt-aux row is priced only by an stt-aux line, never by the primary stt line', () => {

@@ -212,6 +212,8 @@ export interface BridgedTakeoverRuntime {
     /** Invoked once the continuation slot is reserved — drops the bridge. */
     onReserved: () => Promise<void>;
   }): Promise<void>;
+  /** The job's shutdown waits for this work, bounded. */
+  holdShutdownFor?(work: Promise<unknown>): void;
   /**
    * Invoked when the primary agent's media is detached after a bridged
    * transfer (the humans now talk directly). Anything the runtime was running
@@ -288,7 +290,7 @@ export interface ArmBridgedTransferWatchParams {
    */
   bridgeTranscription?: {
     render(): string;
-    dispose(): void;
+    dispose(): Promise<void>;
   } | null;
   runtime: BridgedTakeoverRuntime;
   setBridgedParticipant: (p: SipParticipant | null) => void;
@@ -400,15 +402,14 @@ export function armBridgedTransferWatch(
           setBridgedParticipant(null);
           setBridgedCallRecord(null);
           // Stop the bridged-segment transcription before the target is
-          // removed (the transcript snapshot was taken at match time).
-          try {
-            bridgeTranscription?.dispose();
-          } catch (e) {
+          // removed (the transcript snapshot was taken at match time). The
+          // bridged record's end() below waits for its usage write.
+          void bridgeTranscription?.dispose().catch((e) => {
             logger.warn(
               { e },
               "bridgedTransferToAgent: bridge transcription dispose failed",
             );
-          }
+          });
           try {
             await removeParticipant(roomName, targetIdentity);
           } catch (e) {
@@ -417,7 +418,8 @@ export function armBridgedTransferWatch(
               "bridgedTransferToAgent: transfer target removal failed (may already be gone)",
             );
           }
-          await bridgedCall
+          // Not awaited, so the incoming agent does not wait for the usage write.
+          const ended = bridgedCall
             .end(`Transfer target handed call back to agent ${newAgentDef.id}`)
             .catch((e) => {
               logger.error(
@@ -425,6 +427,7 @@ export function armBridgedTransferWatch(
                 "bridgedTransferToAgent: failed to end bridged call record",
               );
             });
+          runtime.holdShutdownFor?.(ended);
         },
       });
       dispose();

@@ -624,6 +624,15 @@ function armBridgedTransferToAgentWatch(
     );
     return;
   }
+  // The caller can hang up while the bridged record opens, and teardown may
+  // already have ended it: a watch armed now would outlive the call.
+  if (context.teardownStarted?.()) {
+    logger.info(
+      { roomName: context.room?.name },
+      "bridged transfer watch: call is ending; watch not armed",
+    );
+    return;
+  }
   const rtcRoom: Room | null | undefined = context.ctx?.room;
   if (!rtcRoom || !context.room?.name) {
     logger.warn(

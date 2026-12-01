@@ -1384,7 +1384,7 @@ export async function runAgentWorker({
    * parentId points at the original agent call, the bridge is dropped by the
    * `onReserved` hook once the concurrency slot is held (a busy rejection
    * still throws before anything is touched, leaving the humans talking),
-   * and the parent record is NOT ended here — the hook already ended the
+   * and the parent record is NOT ended here: the hook ends the
    * bridged record with its own reason, and the original agent call ended at
    * bridge time. The incoming agent then opens from the hand-back instruction
    * (TAKEOVER_OPENING_INSTRUCTION), not the handover one.
@@ -1886,6 +1886,7 @@ export async function runAgentWorker({
           ({ role, text }) => `${role === "user" ? "Caller" : "Agent"}: ${text}`,
         )
         .join("\n"),
+    holdShutdownFor: (work) => callRecords.track(work),
     takeover: ({ newAgentDef, instructions, parentCall, parentId, onReserved }) =>
       restartWithAgent(newAgentDef, instructions, {
         takeover: {

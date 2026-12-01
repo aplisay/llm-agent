@@ -48,7 +48,7 @@ import { buildStandaloneStt } from "./pipeline-routing.js";
 import { sendingAllAudio } from "./deepgram-send-all-audio.js";
 import { pickSttFormatting, sideEngineTiming, type SideEngineTiming, type SttFormattingFields } from "./stt-formatting.js";
 import { sttUsageVendor, type VendorDetail } from "./usage-vendors.js";
-import { waitForAudioTrack, waitForRemoteParticipant } from "./bridge-transcription.js";
+import { waitForAudioTrack, waitForRemoteParticipant } from "./room-tracks.js";
 
 /** Ledger technology for auxiliary-STT usage rows (distinct from the primary `stt`). */
 export const AUX_STT_TECHNOLOGY = "stt-aux";
@@ -461,7 +461,7 @@ function defaultOpenAudioStream(track: Track): AuxAudioSource {
 }
 
 /** Iterate an audio source whether it is a web ReadableStream or a plain async iterable. */
-async function* frames(source: AuxAudioSource): AsyncGenerator<AudioFrame> {
+export async function* frames(source: AuxAudioSource): AsyncGenerator<AudioFrame> {
   if (typeof (source as any)[Symbol.asyncIterator] === "function") {
     for await (const frame of source as AsyncIterable<AudioFrame>) yield frame;
     return;

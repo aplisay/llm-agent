@@ -8,9 +8,10 @@
  * the muted agent participant stays connected to the room after
  * `detachPrimaryAgentMediaAfterBridge` (the same connection the
  * bridgedTransferToAgent DTMF watch rides on), so this module opens one
- * rtc-node {@link AudioStream} per bridged human — the caller and the
+ * rtc-node {@link AudioStream} per bridged human (the caller and the
  * transfer target are distinct room participants with their own audio
- * tracks — and runs each through a fresh STT stream.
+ * tracks) and pumps each into a side STT engine (aux-stt.ts
+ * `startSideSttEngine`, the engine the auxiliary STT runs on).
  *
  * STT vendor selection mirrors the worker's own pipeline resolution: the
  * agent's configured `options.stt` via LiveKit Inference
@@ -32,6 +33,9 @@
  * convention (`instance.streamLog`), and renders the merged history for the
  * takeover agent's prompt.
  *
+ * Usage is metered as `stt-bridge` rows on the bridged record: see
+ * docs/call-transfers.md ("Billing the bridged-segment transcription").
+ *
  * Everything here is best-effort: an STT failure must never disturb the
  * bridged call or the DTMF watch. See the pipecat reference implementation
  * (agents/pipecat/pipecat_aplisay/bridge_transcript.py) and
@@ -39,24 +43,32 @@
  */
 
 import { stt } from "@livekit/agents";
-import { AudioStream, RoomEvent, TrackKind } from "@livekit/rtc-node";
-import type {
-  AudioFrame,
-  RemoteParticipant,
-  RemoteTrack,
-  RemoteTrackPublication,
-  Room,
-  Track,
-} from "@livekit/rtc-node";
-import type { ReadableStream } from "node:stream/web";
+import { AudioStream, RoomEvent } from "@livekit/rtc-node";
+import type { RemoteParticipant, Room, Track } from "@livekit/rtc-node";
 import logger from "./logger.js";
-import { createTransactionLog } from "./api-client.js";
-import type { Agent, Call } from "./api-client.js";
+import {
+  addCallEndTask,
+  createTransactionLog,
+  saveUsage as defaultSaveUsage,
+} from "./api-client.js";
+import type { Agent, Call, UsageRecordPayload } from "./api-client.js";
 import { buildStandaloneStt } from "./pipeline-routing.js";
+import { sttUsageVendor, type VendorDetail } from "./usage-vendors.js";
+import { waitForAudioTrack, waitForRemoteParticipant } from "./room-tracks.js";
+import {
+  errorText,
+  frames,
+  startSideSttEngine,
+  type AuxAudioSource,
+  type SideSttEngine,
+} from "./aux-stt.js";
 
 /** Speaker labels — the exact strings pipecat's collector renders. */
 export const CALLER = "caller";
 export const TARGET = "transfer target";
+
+/** Ledger technology for bridged-segment STT usage rows (distinct from `stt` and `stt-aux`). */
+export const BRIDGE_STT_TECHNOLOGY = "stt-bridge";
 
 /** caller → "user", transfer target → "agent" (the B-party occupies the agent slot). */
 const SPEAKER_LOG_TYPE: Record<string, string> = {
@@ -66,8 +78,9 @@ const SPEAKER_LOG_TYPE: Record<string, string> = {
 
 /** Both bridged humans are telephony audio; STT streams resample as needed. */
 const BRIDGE_STT_SAMPLE_RATE = 16000;
-/** How long to wait for a bridged participant / its audio track to appear. */
-const TRACK_WAIT_TIMEOUT_MS = 15000;
+
+/** How long dispose() waits for the engines to stop before it writes the usage they reported. */
+export const ENGINE_STOP_TIMEOUT_MS = 3_000;
 
 /** Normalised `options.bridgedTransferTranscribe`. `provider` is unused on LiveKit. */
 export interface BridgedTranscribeConfig {
@@ -165,6 +178,18 @@ export class BridgeTranscriptCollector {
   }
 }
 
+/** The agent with the transcribe option's `language` (if any) overriding its STT language. */
+export function bridgeSttAgent(agent: Agent, language?: string | null): Agent {
+  if (!language) return agent;
+  return {
+    ...agent,
+    options: {
+      ...(agent.options || {}),
+      stt: { ...((agent.options as any)?.stt || {}), language },
+    },
+  } as Agent;
+}
+
 /**
  * A fresh STT instance for one bridged human, safe to run alongside
  * anything else. Reuses the agent's configured STT vendor exactly as the
@@ -176,136 +201,32 @@ export class BridgeTranscriptCollector {
  * transcribe option overrides the agent's STT language.
  */
 export function buildBridgeStt(agent: Agent, language?: string | null): stt.STT {
-  const effectiveAgent: Agent = language
-    ? ({
-        ...agent,
-        options: {
-          ...(agent.options || {}),
-          stt: { ...((agent.options as any)?.stt || {}), language },
-        },
-      } as Agent)
-    : agent;
-  return buildStandaloneStt(effectiveAgent, "bridge-stt");
+  return buildStandaloneStt(bridgeSttAgent(agent, language), "bridge-stt");
 }
 
-function findRemoteParticipant(
-  room: Room,
-  identity: string,
-): RemoteParticipant | undefined {
-  for (const p of room.remoteParticipants.values()) {
-    if (p?.identity === identity) return p;
+/** Canonical billing `{vendor, detail}` for the bridged-segment engines. */
+export function resolveBridgeSttVendor(agent: Agent, language?: string | null): VendorDetail {
+  try {
+    return sttUsageVendor(bridgeSttAgent(agent, language));
+  } catch {
+    const configured = (agent?.options as any)?.stt?.vendor;
+    const vendor =
+      typeof configured === "string"
+        ? configured.split("/")[0]?.split(":")[0]?.trim().toLowerCase()
+        : undefined;
+    // Deepgram is what buildBridgeStt runs when the agent names no STT.
+    return { vendor: vendor || "deepgram" };
   }
-  return undefined;
-}
-
-/** Resolve a room participant by identity, waiting for it to join if needed. */
-export function waitForRemoteParticipant(
-  room: Room,
-  identity: string,
-  timeoutMs: number = TRACK_WAIT_TIMEOUT_MS,
-): Promise<RemoteParticipant> {
-  const existing = findRemoteParticipant(room, identity);
-  if (existing) return Promise.resolve(existing);
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      clearTimeout(timer);
-      room.off(RoomEvent.ParticipantConnected, onConnected);
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(
-        new Error(`participant ${identity} did not join within ${timeoutMs}ms`),
-      );
-    }, timeoutMs);
-    const onConnected = (p: RemoteParticipant) => {
-      if (p?.identity === identity) {
-        cleanup();
-        resolve(p);
-      }
-    };
-    room.on(RoomEvent.ParticipantConnected, onConnected);
-    // Close the check-then-listen race.
-    const now = findRemoteParticipant(room, identity);
-    if (now) {
-      cleanup();
-      resolve(now);
-    }
-  });
-}
-
-function subscribedAudioTrack(
-  participant: RemoteParticipant,
-): Track | undefined {
-  for (const pub of participant.trackPublications.values()) {
-    if (pub.kind === TrackKind.KIND_AUDIO && pub.track) return pub.track;
-  }
-  return undefined;
-}
-
-/**
- * Resolve the participant's subscribed audio track. The worker connects
- * with AutoSubscribe.SUBSCRIBE_ALL (ctx.connect() default), so tracks
- * normally arrive subscribed; ask explicitly (setSubscribed) and wait on
- * RoomEvent.TrackSubscribed otherwise.
- */
-export function waitForAudioTrack(
-  room: Room,
-  participant: RemoteParticipant,
-  timeoutMs: number = TRACK_WAIT_TIMEOUT_MS,
-): Promise<Track> {
-  const existing = subscribedAudioTrack(participant);
-  if (existing) return Promise.resolve(existing);
-  for (const pub of participant.trackPublications.values()) {
-    if (pub.kind === TrackKind.KIND_AUDIO) {
-      try {
-        (pub as RemoteTrackPublication).setSubscribed(true);
-      } catch (e) {
-        logger.debug(
-          { e, identity: participant.identity },
-          "bridgedTransferTranscribe: setSubscribed failed",
-        );
-      }
-    }
-  }
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      clearTimeout(timer);
-      room.off(RoomEvent.TrackSubscribed, onSubscribed);
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(
-        new Error(
-          `no subscribed audio track for ${participant.identity} within ${timeoutMs}ms`,
-        ),
-      );
-    }, timeoutMs);
-    const onSubscribed = (
-      track: RemoteTrack,
-      _publication: RemoteTrackPublication,
-      p: RemoteParticipant,
-    ) => {
-      if (p?.identity === participant.identity && track.kind === TrackKind.KIND_AUDIO) {
-        cleanup();
-        resolve(track);
-      }
-    };
-    room.on(RoomEvent.TrackSubscribed, onSubscribed);
-    // Close the check-then-listen race.
-    const now = subscribedAudioTrack(participant);
-    if (now) {
-      cleanup();
-      resolve(now);
-    }
-  });
 }
 
 /** Live bridged-segment transcription: snapshot for the takeover prompt + teardown. */
 export interface BridgeTranscriptionHandle {
   /** Chronologically merged `> caller:` / `> transfer target:` lines so far. */
   render(): string;
-  /** Stop both STT streams and audio pumps. Idempotent. */
-  dispose(): void;
+  /** Stop both engines and write their `stt-bridge` usage. Idempotent. */
+  dispose(): Promise<void>;
+  /** Usage so far, summed over both legs. */
+  readonly usage: { milliseconds: number; characters: number };
 }
 
 export interface ArmBridgedTranscriptionParams {
@@ -324,13 +245,34 @@ export interface ArmBridgedTranscriptionParams {
   transcribe: BridgedTranscribeConfig;
   /** instance.streamLog: live transaction-log POST per utterance vs batch. */
   streamLog: boolean;
+  /** Injection points (tests). */
+  deps?: {
+    buildStt?: (agent: Agent, language?: string | null) => stt.STT;
+    resolveTrack?: (room: Room, identity: string) => Promise<Track>;
+    openAudioStream?: (track: Track) => AuxAudioSource;
+    saveUsage?: (records: UsageRecordPayload[]) => Promise<unknown>;
+    addCallEndTask?: (call: Call, task: () => Promise<void>) => void;
+  };
+}
+
+async function defaultResolveTrack(room: Room, identity: string): Promise<Track> {
+  const participant = await waitForRemoteParticipant(room, identity);
+  return waitForAudioTrack(room, participant);
+}
+
+function defaultOpenAudioStream(track: Track): AuxAudioSource {
+  return new AudioStream(track, {
+    sampleRate: BRIDGE_STT_SAMPLE_RATE,
+    numChannels: 1,
+  }) as unknown as AuxAudioSource;
 }
 
 /**
- * Arm bridged-segment transcription: one STT stream per bridged human,
+ * Arm bridged-segment transcription: one STT engine per bridged human,
  * fed from that participant's room audio track. Self-disposes when either
  * bridged leg disconnects or the room connection drops; the takeover path
- * disposes it explicitly. Never throws — transcription is best-effort.
+ * disposes it explicitly, and ending the bridged record disposes it and
+ * waits for its usage write. Never throws: transcription is best-effort.
  */
 export function armBridgedTranscription(
   params: ArmBridgedTranscriptionParams,
@@ -345,27 +287,79 @@ export function armBridgedTranscription(
     transcribe,
     streamLog,
   } = params;
+  const buildStt = params.deps?.buildStt ?? buildBridgeStt;
+  const resolveTrack = params.deps?.resolveTrack ?? defaultResolveTrack;
+  const openAudioStream = params.deps?.openAudioStream ?? defaultOpenAudioStream;
+  const saveUsage = params.deps?.saveUsage ?? defaultSaveUsage;
+  const onCallEnd = params.deps?.addCallEndTask ?? addCallEndTask;
 
   const collector = new BridgeTranscriptCollector(bridgedCall, streamLog);
+  const vendor = resolveBridgeSttVendor(agent, transcribe.language);
+  const usage = { milliseconds: 0, characters: 0 };
+  const engines: SideSttEngine[] = [];
   let disposed = false;
+  let disposing: Promise<void> | null = null;
   const cleanups: Array<() => void> = [];
 
-  const dispose = () => {
-    if (disposed) return;
-    disposed = true;
-    room.off(RoomEvent.ParticipantDisconnected, onParticipantDisconnected);
-    room.off(RoomEvent.Disconnected, onRoomDisconnected);
-    for (const fn of cleanups.splice(0)) {
-      try {
-        fn();
-      } catch (e) {
-        logger.debug({ e, roomName }, "bridgedTransferTranscribe: cleanup step failed");
-      }
+  const writeUsage = async (): Promise<void> => {
+    const records: UsageRecordPayload[] = (["milliseconds", "characters"] as const)
+      .filter((unit) => usage[unit] > 0)
+      .map((unit) => ({
+        sessionId: bridgedCall.id,
+        callId: bridgedCall.id,
+        organisationId: bridgedCall.organisationId,
+        userId: bridgedCall.userId,
+        agentId: bridgedCall.agentId,
+        technology: BRIDGE_STT_TECHNOLOGY,
+        provider: vendor.vendor,
+        detail: vendor.detail,
+        unit,
+        quantity: Math.round(usage[unit]),
+        mode: "set",
+        finalised: true,
+      }));
+    if (!records.length) return;
+    try {
+      await saveUsage(records);
+    } catch (e) {
+      logger.warn(
+        { err: errorText(e), roomName, bridgedCallId: bridgedCall.id },
+        "bridgedTransferTranscribe: usage write failed",
+      );
     }
-    logger.debug(
-      { roomName, entries: collector.length },
-      "bridgedTransferTranscribe: transcription disposed",
-    );
+  };
+
+  const dispose = (): Promise<void> => {
+    if (disposing) return disposing;
+    disposing = (async () => {
+      disposed = true;
+      room.off(RoomEvent.ParticipantDisconnected, onParticipantDisconnected);
+      room.off(RoomEvent.Disconnected, onRoomDisconnected);
+      for (const fn of cleanups.splice(0)) {
+        try {
+          fn();
+        } catch (e) {
+          logger.debug({ e, roomName }, "bridgedTransferTranscribe: cleanup step failed");
+        }
+      }
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        Promise.all(engines.map((engine) => engine.dispose())),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            logger.warn({ roomName }, "bridgedTransferTranscribe: engines did not stop in time; writing the usage reported so far");
+            resolve();
+          }, ENGINE_STOP_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      await writeUsage();
+      logger.info(
+        { roomName, entries: collector.length, ...usage },
+        "bridgedTransferTranscribe: transcription disposed",
+      );
+    })();
+    return disposing;
   };
 
   const onParticipantDisconnected = (p: RemoteParticipant): void => {
@@ -374,70 +368,56 @@ export function armBridgedTranscription(
       identity === targetIdentity ||
       (callerIdentity && identity === callerIdentity)
     ) {
-      dispose();
+      void dispose();
     }
   };
   const onRoomDisconnected = (): void => {
-    dispose();
+    void dispose();
   };
   room.on(RoomEvent.ParticipantDisconnected, onParticipantDisconnected);
   room.on(RoomEvent.Disconnected, onRoomDisconnected);
+  onCallEnd(bridgedCall, dispose);
 
   const runLeg = async (identity: string, speaker: string): Promise<void> => {
     try {
-      const participant = await waitForRemoteParticipant(room, identity);
-      if (disposed) return;
-      const track = await waitForAudioTrack(room, participant);
+      const track = await resolveTrack(room, identity);
       if (disposed) return;
 
-      const sttInstance = buildBridgeStt(agent, transcribe.language);
-      const sttStream = sttInstance.stream();
-      const audioStream = new AudioStream(track, {
-        sampleRate: BRIDGE_STT_SAMPLE_RATE,
-        numChannels: 1,
+      const sttInstance = buildStt(agent, transcribe.language);
+      let engineStopped = false;
+      const engine = startSideSttEngine({
+        label: "bridgedTransferTranscribe",
+        roomName,
+        subject: `${speaker} (${identity})`,
+        stt: sttInstance,
+        onTranscript: (text) => void collector.add(speaker, text),
+        onUsage: (unit, quantity) => {
+          usage[unit] += quantity;
+        },
+        onEngineStopped: () => {
+          engineStopped = true;
+        },
       });
-      const stop = () => {
-        try {
-          sttStream.detachInputStream();
-        } catch {
-          /* not attached / already closed */
-        }
-        try {
-          sttStream.close();
-        } catch {
-          /* already closed */
-        }
-        void sttInstance.close().catch(() => {});
-        void (audioStream as unknown as ReadableStream<AudioFrame>)
-          .cancel()
-          .catch(() => {});
-      };
-      cleanups.push(stop);
-      if (disposed) {
-        // dispose() ran between the awaits above and the push — unwind now.
-        stop();
-        return;
-      }
-      sttStream.updateInputStream(
-        audioStream as unknown as ReadableStream<AudioFrame>,
-      );
+      // No await since the disposed check above, so a later dispose() waits for this engine.
+      engines.push(engine);
+      const audio = openAudioStream(track);
+      cleanups.push(() => {
+        void audio.cancel?.().catch?.(() => {});
+      });
       logger.info(
         { roomName, identity, speaker, label: sttInstance.label },
         "bridgedTransferTranscribe: STT stream armed for bridged leg",
       );
-      for await (const ev of sttStream) {
-        if (disposed) break;
-        if (ev.type === stt.SpeechEventType.FINAL_TRANSCRIPT) {
-          const text = ev.alternatives?.[0]?.text ?? "";
-          if (text) await collector.add(speaker, text);
-        }
+      for await (const frame of frames(audio)) {
+        if (disposed || engineStopped) break;
+        engine.push(frame);
       }
     } catch (e) {
       // Best-effort: a failed leg must not disturb the bridge, the other
       // leg's transcription, or the DTMF watch.
       if (!disposed) {
         logger.warn(
-          { e, roomName, identity, speaker },
+          { err: errorText(e), roomName, identity, speaker },
           "bridgedTransferTranscribe: leg transcription failed (continuing without it)",
         );
       }
@@ -459,5 +439,11 @@ export function armBridgedTranscription(
     "bridgedTransferTranscribe: bridged-segment transcription armed",
   );
 
-  return { render: () => collector.render(), dispose };
+  return {
+    render: () => collector.render(),
+    dispose,
+    get usage() {
+      return { ...usage };
+    },
+  };
 }

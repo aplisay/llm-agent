@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
@@ -326,10 +327,16 @@ async def start_call(call: CallRecord) -> None:
         raise
 
 
-async def end_call(call: CallRecord, reason: Optional[str] = None) -> None:
+async def end_call(
+    call: CallRecord, reason: Optional[str] = None, ended_at: Optional[float] = None
+) -> None:
+    """``ended_at`` is a ``time.monotonic()`` reading of when the call really
+    ended; the default is now."""
     if call.end_called:
         return
     call.end_called = True
+    if ended_at is None:
+        ended_at = time.monotonic()
     # Non-persisted stub records (browser sessions) were never POSTed to the
     # server; there's nothing for /call/:id/end to find. Calling it would 404.
     if not call.persisted:
@@ -344,6 +351,9 @@ async def end_call(call: CallRecord, reason: Optional[str] = None) -> None:
         "reason": reason,
         "userId": call.userId,
         "organisationId": call.organisationId,
+        # The API dates the end this long before the request arrives, so the
+        # waits above do not lengthen the call.
+        "endDelayMs": round((time.monotonic() - ended_at) * 1000),
     }
     if call.batched_transaction_logs:
         body["transactionLogs"] = [

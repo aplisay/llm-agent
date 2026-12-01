@@ -1,6 +1,11 @@
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createCall, setBeforeCallEnd } from "../lib/api-client.js";
+import {
+  addCallEndTask,
+  CALL_END_TASKS_TIMEOUT_MS,
+  createCall,
+  setBeforeCallEnd,
+} from "../lib/api-client.js";
 import logger from "../lib/logger.js";
 
 // call.end() runs the before-end hook (the transcript time corrections)
@@ -73,6 +78,62 @@ test("a failing hook still ends the call", async () => {
 
   assert.equal(endBodies.length, 1);
   assert.equal(endBodies[0].transactionLogCorrections, undefined);
+});
+
+test("a call's own end tasks finish before its end request, once, and a failing one still ends the call", async () => {
+  const call = await newCall();
+  const ran: string[] = [];
+  addCallEndTask(call, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(endBodies.length, 0);
+    ran.push("usage");
+  });
+  addCallEndTask(call, async () => {
+    throw new Error("boom");
+  });
+  const other = await newCall();
+  addCallEndTask(other, async () => void ran.push("other"));
+
+  await Promise.all([call.end("a"), call.end("b")]);
+
+  assert.deepEqual(ran, ["usage"]);
+  assert.equal(endBodies.length, 1);
+});
+
+test("the end request says how long end() held it", async () => {
+  const call = await newCall();
+  addCallEndTask(call, () => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+
+  await call.end("normal");
+
+  assert.ok(endBodies[0].endDelayMs >= 25, `endDelayMs ${endBodies[0].endDelayMs}`);
+});
+
+test("a task added after end() has taken its tasks runs at once", async () => {
+  const call = await newCall();
+  await call.end("normal");
+  let ran = false;
+
+  addCallEndTask(call, async () => {
+    ran = true;
+  });
+
+  assert.equal(ran, true);
+  assert.equal(endBodies.length, 1);
+});
+
+test("an end task that never settles does not stop the call ending", async (t) => {
+  const call = await newCall();
+  addCallEndTask(call, () => new Promise<void>(() => {}));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const ending = call.end("normal");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(endBodies.length, 0);
+  t.mock.timers.tick(CALL_END_TASKS_TIMEOUT_MS);
+  await ending;
+
+  assert.equal(endBodies.length, 1);
 });
 
 test("ends called together share one request while the hook runs", async () => {

@@ -35,9 +35,24 @@ async function applyTransactionLogCorrections(callId, corrections) {
   }
 }
 
+/** Longest end delay a worker may claim. Its own waits are bounded well below this. */
+export const MAX_END_DELAY_MS = 60_000;
+
+/**
+ * The end time `endDelayMs` before now, never before the call started. Taken
+ * from a delay, not a worker timestamp, so worker clock skew cannot move it.
+ */
+export function endTimeFromDelay(endDelayMs, startedAt, now = new Date()) {
+  const delay = Number(endDelayMs);
+  if (!Number.isFinite(delay) || delay <= 0) return undefined;
+  const endedAt = new Date(now.valueOf() - Math.min(delay, MAX_END_DELAY_MS));
+  return startedAt && endedAt < startedAt ? new Date(startedAt) : endedAt;
+}
+
 const callEnd = (async (req, res) => {
   let { callId } = req.params;
-  let { reason, transactionLogs, transactionLogCorrections, userId, organisationId } = req.body;
+  let { reason, transactionLogs, transactionLogCorrections, userId, organisationId, endDelayMs } = req.body;
+  const receivedAt = new Date();
   
   if (!callId) {
     return res.status(400).send({ error: 'callId parameter is required' });
@@ -81,7 +96,7 @@ const callEnd = (async (req, res) => {
       type: 'hangup',
       data: reason || 'unknown'
     });
-    await call.end();
+    await call.end(reason, { endedAt: endTimeFromDelay(endDelayMs, call.startedAt, receivedAt) });
 
     // Build transcript from provided transactionLogs if present
     let transcript = null;
@@ -146,6 +161,10 @@ callEnd.apiDoc = {
             organisationId: {
               type: 'string',
               description: 'Organisation ID for transaction log creation'
+            },
+            endDelayMs: {
+              type: 'number',
+              description: 'How long the worker held this request after the call ended, in milliseconds. The end time is set this long before the request arrived (at most 60 s, and never before the call started).'
             },
             transactionLogs: {
               type: 'array',

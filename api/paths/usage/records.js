@@ -177,7 +177,7 @@ export default function (logger) {
     parameters: [
       { name: 'startDate', in: 'query', schema: { type: 'string', format: 'date-time' }, description: 'Inclusive lower bound on the billing instant (billedAt, falling back to createdAt).' },
       { name: 'endDate', in: 'query', schema: { type: 'string', format: 'date-time' }, description: 'Inclusive upper bound on the billing instant.' },
-      { name: 'technology', in: 'query', schema: { type: 'string' }, description: "e.g. 'voice', 'llm', 'tts', 'stt', 'stt-aux', 'stt-output'." },
+      { name: 'technology', in: 'query', schema: { type: 'string' }, description: "e.g. 'voice', 'llm', 'tts', 'stt', 'stt-aux', 'stt-output', 'stt-bridge'." },
       { name: 'provider', in: 'query', schema: { type: 'string' } },
       { name: 'detail', in: 'query', schema: { type: 'string' }, description: 'Exact model id / voice name.' },
       { name: 'unit', in: 'query', schema: { type: 'string' } },

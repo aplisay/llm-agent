@@ -31,6 +31,8 @@ export interface CallRecordsTeardown {
    * never rejects.
    */
   settle(reason: string, timeoutMs?: number): Promise<void>;
+  /** Work outside end() that settle() also waits for, such as a record a takeover ends. */
+  track(work: Promise<unknown>): void;
 }
 
 const logged = (step: string) => (e: unknown) => {
@@ -39,6 +41,7 @@ const logged = (step: string) => (e: unknown) => {
 
 export function createCallRecordsTeardown(steps: CallRecordsTeardownSteps): CallRecordsTeardown {
   let ending: Promise<void> | null = null;
+  const tracked = new Set<Promise<unknown>>();
 
   const end = (reason: string): Promise<void> => {
     ending ??= (async () => {
@@ -57,7 +60,7 @@ export function createCallRecordsTeardown(steps: CallRecordsTeardownSteps): Call
 
   const settle = async (reason: string, timeoutMs = RECORDS_SETTLE_TIMEOUT_MS): Promise<void> => {
     let timer: NodeJS.Timeout | undefined;
-    const work = Promise.all([steps.endTransfer(reason).catch(logged("transfer")), ending]);
+    const work = Promise.all([steps.endTransfer(reason).catch(logged("transfer")), ending, ...tracked]);
     await Promise.race([
       work,
       new Promise<void>((resolve) => {
@@ -71,5 +74,11 @@ export function createCallRecordsTeardown(steps: CallRecordsTeardownSteps): Call
     clearTimeout(timer);
   };
 
-  return { end, settle };
+  const track = (work: Promise<unknown>): void => {
+    const settled = work.catch(logged("tracked"));
+    tracked.add(settled);
+    void settled.then(() => tracked.delete(settled));
+  };
+
+  return { end, settle, track };
 }

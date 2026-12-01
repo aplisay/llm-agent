@@ -76,7 +76,7 @@ card name (`GET`/`PUT /api/rates/default`, operator only) if one is set.
 | `sessionId` | The call leg id for voice. A generated id for a text session. |
 | `callId` | The call leg the row belongs to. One leg is one `calls` row. |
 | `agentId` | The agent whose usage this is. A subagent's rows carry the subagent's id. |
-| `technology` | `voice`, `llm`, `tts`, `stt`, `stt-aux` or `stt-output`. |
+| `technology` | `voice`, `llm`, `tts`, `stt`, `stt-aux`, `stt-output` or `stt-bridge`. |
 | `provider` | For `voice`, the runtime (for example `livekit` or `pipecat`). Otherwise the vendor. |
 | `detail` | For `voice`, the call's model name, for example `livekit:ultravox/ultravox-v0.6`. For `llm`, the model. For the speech rows, the model or voice that ran: see [`detail` on speech rows](#detail-on-speech-rows). |
 | `unit` | `milliseconds`, `characters`, `input_tokens`, `output_tokens`, `cache_read_tokens` or `cache_write_tokens`. |
@@ -96,6 +96,7 @@ The rows a call can have:
 | `tts` | `characters` and `milliseconds` | The worker | TTS engine |
 | `stt` | `milliseconds` and `characters` | The worker | STT engine |
 | `stt-aux`, `stt-output` | `milliseconds` and `characters` | The worker, when `options.stt.aux` or `options.tts.output` is set | Side engine |
+| `stt-bridge` | `milliseconds` and `characters` | The worker, when `options.bridgedTransferTranscribe` is set. On the bridged leg, not the agent's leg. | Bridged leg (both humans' engines summed) |
 
 `llm` `input_tokens` are the tokens that were not read from or written to the
 prompt cache. Cached tokens are on their own rows, so each token is counted
@@ -103,16 +104,18 @@ once.
 
 ### `detail` on speech rows
 
-A `tts`, `stt`, `stt-aux` or `stt-output` row names the model that ran, so a
-line can price it by its exact `detail`. The value is what the worker built
-the engine with, not what the agent asked for. Rows written before this rule
-keep their old `detail`.
+A `tts`, `stt`, `stt-aux`, `stt-output` or `stt-bridge` row names the model
+that ran, so a line can price it by its exact `detail`. The value is what the
+worker built the engine with, not what the agent asked for. Rows written
+before this rule keep their old `detail`. The one exception is an
+`stt-bridge` row from Pipecat's voiceblender gateway, which has no `detail`:
+the gateway runs its own STT and does not say which model.
 
 Pipecat worker:
 
 | Rows | `detail` | Examples |
 |---|---|---|
-| `stt`, `stt-aux`, `stt-output` | `vendor/model`. A plain vendor runs the Pipecat default model. A scoped vendor (`deepgram/nova-2`) runs that model. | `deepgram/nova-3-general`, `deepgram/nova-2`, `google/latest_long` |
+| `stt`, `stt-aux`, `stt-output`, `stt-bridge` (sipbridge) | `vendor/model`. A plain vendor runs the Pipecat default model. A scoped vendor (`deepgram/nova-2`) runs that model. | `deepgram/nova-3-general`, `deepgram/nova-2`, `google/latest_long` |
 | `tts`, Cartesia or ElevenLabs | The model. | `sonic-3.6`, `eleven_flash_v2_5` |
 | `tts`, Deepgram | The voice, which is the Deepgram model. No voice set: `aura-asteria-en`. | `aura-asteria-en`, `aura-2-thalia-en` |
 | `tts`, Neuphonic | The voice id. No voice set: `neuphonic`. | |
@@ -122,7 +125,7 @@ LiveKit worker (always `vendor/model`):
 
 | Rows | `detail` | Examples |
 |---|---|---|
-| `stt`, `stt-aux`, `stt-output` | The STT model. Deepgram with language `multi` adds `-multilingual`, because Deepgram prices it apart. | `deepgram/nova-3`, `deepgram/nova-3-multilingual`, `assemblyai/universal-streaming`, `cartesia/ink-whisper` |
+| `stt`, `stt-aux`, `stt-output`, `stt-bridge` | The STT model. Deepgram with language `multi` adds `-multilingual`, because Deepgram prices it apart. | `deepgram/nova-3`, `deepgram/nova-3-multilingual`, `assemblyai/universal-streaming`, `cartesia/ink-whisper` |
 | `tts` on LiveKit Inference | The Inference model. | `cartesia/sonic-3`, `elevenlabs/eleven_turbo_v2_5`, `deepgram/aura-2` |
 | `tts` on the worker's own key (`LIVEKIT_PIPELINE_USE_PROVIDER_KEYS`) | The model the plugin is given, which `LIVEKIT_PIPELINE_ELEVENLABS_MODEL` or `LIVEKIT_PIPELINE_CARTESIA_TTS_MODEL` can change. Deepgram: `deepgram/aura-2` for an Aura-2 voice, else the Aura-1 model, which is the voice. | `elevenlabs/eleven_flash_v2_5`, `cartesia/sonic-3`, `deepgram/aura-asteria-en` |
 | `tts`, Google (Gemini TTS) | The Gemini TTS model (`LIVEKIT_PIPELINE_GEMINI_TTS_MODEL`). | `google/gemini-2.5-flash-preview-tts` |
@@ -385,6 +388,13 @@ with both:
 
 Total 63,300 micros.
 
+**Bridged-segment transcription.** `options.bridgedTransferTranscribe` adds
+`stt-bridge` rows, in milliseconds and characters, on the bridged leg (the
+`telephony:bridged-call` record), not on the agent's leg. Each row covers
+both humans' engines. A line on `technology: stt` does not match them
+either: they need `stt-bridge` lines, or they stay `no_line`. See
+[call-transfers.md](call-transfers.md#billing-the-bridged-segment-transcription).
+
 **Recording.** Recording writes no usage row, and neither does downloading a
 recording (downloads are logged in `call_recording_downloads`, which the
 engine does not read). The rating engine cannot charge for recording. Bill it
@@ -605,6 +615,9 @@ a call they may not see, the same answer as for a call that does not exist.
 - `tts` and `stt` lines with `match.unit`, for both units of each engine,
   and with `match.detail` where two models of a vendor have different prices.
 - `stt-aux` and `stt-output` lines if agents use side engines.
+- `stt-bridge` lines if agents transcribe the bridged segment of a transfer
+  (`options.bridgedTransferTranscribe`), including `elevenlabs` or `azure`
+  for the Pipecat voiceblender gateway.
 - Zero `tts` lines for `ultravox`, `openai` and `xai` (speech the model makes
   with its own voice on Pipecat).
 - For the phone system: an `extension` line by the month, and `recording`

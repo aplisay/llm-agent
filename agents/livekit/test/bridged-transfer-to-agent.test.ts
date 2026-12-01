@@ -1,10 +1,16 @@
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { RoomEvent } from "@livekit/rtc-node";
 import {
+  armBridgedTransferWatch,
   parseBridgedTransferMap,
   DtmfSequenceMatcher,
   composeTakeoverPrompt,
 } from "../lib/bridged-transfer-to-agent.js";
+import logger from "../lib/logger.js";
+
+logger.level = "silent";
 
 // Map parser + DTMF sequence matcher for options.bridgedTransferToAgent.
 // run: node --import tsx --test test/bridged-transfer-to-agent.test.ts
@@ -214,4 +220,69 @@ test("composeTakeoverPrompt: includeHistory false suppresses the bridge transcri
   assert.match(prompt, /Treat this as a fresh conversation/);
   assert.doesNotMatch(prompt, /# Conversation/);
   assert.doesNotMatch(prompt, /secret/);
+});
+
+test("takeover: the incoming agent does not wait for the bridged record to end", async () => {
+  const realFetch = globalThis.fetch;
+  process.env.SERVICE_BASE_URI = "http://aplisay.test";
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes("/api/agent-db/agent?")) {
+      return Response.json({
+        id: "agent-2",
+        type: "interactive-audio",
+        modelName: "livekit:openai/gpt-realtime",
+        organisationId: "org-1",
+        prompt: "You are the booking agent.",
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const room = new EventEmitter();
+    let releaseEnd!: () => void;
+    let recordEnded = false;
+    const bridgedCall = {
+      id: "bridged-1",
+      parentId: "call-1",
+      end: () =>
+        new Promise<void>((resolve) => (releaseEnd = resolve)).then(() => void (recordEnded = true)),
+    };
+    const held: Promise<unknown>[] = [];
+    let takenOver = false;
+    armBridgedTransferWatch({
+      room: room as any,
+      roomName: "room-1",
+      targetIdentity: "target",
+      callerIdentity: "caller",
+      targets: parseBridgedTransferMap({ bridgedTransferToAgent: { "1": { agent: "agent-2" } } })!,
+      dtmfTimeoutMs: 1500,
+      bridgedCall: bridgedCall as any,
+      agent: { id: "agent-1", organisationId: "org-1" } as any,
+      historyText: "",
+      runtime: {
+        getConversationHistoryText: () => "",
+        takeover: async ({ onReserved }) => {
+          await onReserved();
+          takenOver = true;
+        },
+        holdShutdownFor: (work) => void held.push(work),
+      },
+      setBridgedParticipant: () => {},
+      setBridgedCallRecord: () => {},
+      removeParticipant: async () => {},
+    });
+
+    room.emit(RoomEvent.DtmfReceived, 49, "1", { identity: "target" });
+    for (let i = 0; i < 50 && !takenOver; i++) await sleep(5);
+
+    assert.equal(takenOver, true);
+    assert.equal(recordEnded, false);
+    assert.equal(held.length, 1);
+    releaseEnd();
+    await held[0];
+    assert.equal(recordEnded, true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

@@ -2,7 +2,8 @@
  * POST /api/agent-db/call/{callId}/end with transactionLogCorrections: rows a
  * worker streamed during the call get their reconciled createdAt before the
  * call ends (and so before the end hook reads them back). Bad entries are
- * skipped without stopping the call from ending.
+ * skipped without stopping the call from ending. With endDelayMs the end
+ * time is set that long before the request arrived.
  */
 import { randomUUID } from 'crypto';
 import {
@@ -27,12 +28,15 @@ describe('agent-db call end transaction log corrections', () => {
   };
   let callCreate;
   let callEnd;
+  let endTimeFromDelay;
   let ctx;
 
   beforeAll(async () => {
     await setupRealDatabase();
     callCreate = (await import('../api/paths/agent-db/call.js')).default(mockLogger, {}, {}).POST;
-    callEnd = (await import('../api/paths/agent-db/call/{callId}/end.js')).default(mockLogger, {}, {}).POST;
+    const endModule = await import('../api/paths/agent-db/call/{callId}/end.js');
+    callEnd = endModule.default(mockLogger, {}, {}).POST;
+    endTimeFromDelay = endModule.endTimeFromDelay;
   }, 30000);
 
   afterAll(async () => {
@@ -155,5 +159,30 @@ describe('agent-db call end transaction log corrections', () => {
 
     const [row] = await TransactionLog.findAll({ where: { callId: call.id, type: 'user' } });
     expect(row.createdAt.toISOString()).toBe(at);
+  });
+
+  test('endTimeFromDelay: the delay before now, capped, never before the start', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const startedAt = new Date(now.valueOf() - 600_000);
+    expect(endTimeFromDelay(1500, startedAt, now)).toEqual(new Date(now.valueOf() - 1500));
+    expect(endTimeFromDelay(3_600_000, startedAt, now)).toEqual(new Date(now.valueOf() - 60_000));
+    expect(endTimeFromDelay(5000, new Date(now.valueOf() - 2000), now)).toEqual(new Date(now.valueOf() - 2000));
+    for (const bad of [undefined, null, 0, -5, 'soon', NaN]) {
+      expect(endTimeFromDelay(bad, startedAt, now)).toBeUndefined();
+    }
+  });
+
+  test('endDelayMs dates the end that long before the request arrived', async () => {
+    const call = await newCall();
+    await call.update({ startedAt: new Date(Date.now() - 60_000) });
+    const before = Date.now();
+    const res = response();
+    await callEnd({ params: { callId: call.id }, body: { reason: 'normal', endDelayMs: 1500 } }, res);
+    const after = Date.now();
+
+    const ended = await Call.findByPk(call.id);
+    expect(ended.endedAt.getTime()).toBeGreaterThanOrEqual(before - 1500);
+    expect(ended.endedAt.getTime()).toBeLessThanOrEqual(after - 1500);
+    expect(Number(ended.duration)).toBe(ended.endedAt.getTime() - ended.startedAt.getTime());
   });
 });

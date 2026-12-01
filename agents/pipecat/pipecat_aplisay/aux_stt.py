@@ -159,6 +159,12 @@ def aux_stt_vendor(agent: dict, config: dict) -> dict:
     return _side_stt_vendor(aux_stt_agent(agent, config))
 
 
+def agent_stt_vendor(agent: dict) -> dict:
+    """``{vendor, model}`` of the agent's own ``options.stt``: the engine the
+    sipbridge bridged-segment transcription builds (``bridged_transfer.py``)."""
+    return _side_stt_vendor(agent)
+
+
 def output_stt_vendor(agent: dict, config: dict) -> dict:
     return _side_stt_vendor(output_stt_agent(agent, config))
 
