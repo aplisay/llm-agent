@@ -457,7 +457,8 @@ agentUpdate.apiDoc = {
         agent or a listener refers to this agent in a way that needs the type it has (a \`transfer_agent\` function or a
         hand-back \`bridgedTransferToAgent\` agent needs \`interactive-audio\`; a \`subagent\` or \`delegate\` function or
         a hand-back \`summaryAgent\` needs \`text\`; a listener on this agent needs \`interactive-audio\`). The message
-        names each referrer you can read: change or remove those references first.`,
+        names each referrer you can read: an agent by its name, a listener by the number or registration it answers, or
+        by the time it was made when it has neither. Change or remove those references first.`,
       content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } }
     },
     ...versionResponses('written'),

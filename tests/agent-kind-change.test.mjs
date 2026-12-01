@@ -1,7 +1,8 @@
-import { setupRealDatabase, teardownRealDatabase, Agent, AgentSet, Instance, User, Organisation } from './setup/database-test-wrapper.js';
+import {
+  setupRealDatabase, teardownRealDatabase, Agent, AgentSet, Instance, PhoneNumber, PhoneRegistration, User, Organisation,
+} from './setup/database-test-wrapper.js';
 import { randomUUID } from 'crypto';
 import { kindReferrers, assertKindChangeAllowed } from '../lib/agent-set-labels.js';
-import { maskInternalIds } from '../lib/mask-ids.js';
 
 /**
  * An agent may not change type while another agent or a listener refers to it
@@ -31,6 +32,7 @@ const target = (platform, from, name = `to_${platform}`) => ({
 
 describe('kindReferrers', () => {
   const T = randomUUID();
+  const made = new Date('2026-12-01T10:15:42Z');
   test('finds each reference and the type it needs', () => {
     const agents = [
       { id: 'a1', name: 'Front', functions: [target('transfer_agent', T, 'to_t')] },
@@ -41,30 +43,48 @@ describe('kindReferrers', () => {
       { id: T, name: 'Self', functions: [target('transfer_agent', T)] },
     ];
     const instances = [
-      { id: 'i1', agentId: 'a1', bridgedTransferToAgent: { 7: { agent: T } } },
-      { id: 'i2', agentId: T },
+      { id: 'i1', agentId: 'a1', agentName: 'Front', endpoint: '+442079460810', createdAt: made, bridgedTransferToAgent: { 7: { agent: T } } },
+      { id: 'i2', agentId: T, createdAt: made },
     ];
     expect(kindReferrers(T, { agents, instances })).toEqual([
-      { agentId: 'a1', name: 'Front', needs: 'interactive-audio', context: 'function to_t (transfer_agent)' },
-      { agentId: 'a2', name: 'Asker', needs: 'text', context: 'function ask_t (subagent)' },
-      { agentId: 'a3', name: 'live', needs: 'text', context: 'function backend (delegate)' },
-      { agentId: 'a4', name: 'Hand back', needs: 'text', context: 'options.bridgedTransferToAgent["8"].summaryAgent' },
-      { agentId: 'a4', name: 'Hand back', needs: 'interactive-audio', context: 'options.bridgedTransferToAgent["9"]' },
-      { instanceId: 'i1', agentId: 'a1', name: undefined, needs: 'interactive-audio', context: 'bridgedTransferToAgent["7"]' },
-      { instanceId: 'i2', agentId: T, name: undefined, needs: 'interactive-audio', context: 'listens on this agent' },
+      { agentId: 'a1', agentName: 'Front', needs: 'interactive-audio', context: 'function to_t (transfer_agent)' },
+      { agentId: 'a2', agentName: 'Asker', needs: 'text', context: 'function ask_t (subagent)' },
+      { agentId: 'a3', agentName: 'live', needs: 'text', context: 'function backend (delegate)' },
+      { agentId: 'a4', agentName: 'Hand back', needs: 'text', context: 'options.bridgedTransferToAgent["8"].summaryAgent' },
+      { agentId: 'a4', agentName: 'Hand back', needs: 'interactive-audio', context: 'options.bridgedTransferToAgent["9"]' },
+      { instanceId: 'i1', agentId: 'a1', agentName: 'Front', endpoint: '+442079460810', createdAt: made, needs: 'interactive-audio', context: 'bridgedTransferToAgent["7"]' },
+      { instanceId: 'i2', agentId: T, agentName: null, endpoint: null, createdAt: made, needs: 'interactive-audio', context: 'listens on this agent' },
     ]);
   });
 
   test('a change refuses only the references that need the type the agent had', () => {
     const referrers = [
-      { agentId: 'a1', name: 'Front', needs: 'interactive-audio', context: 'function to_t (transfer_agent)' },
-      { agentId: 'a2', name: 'Asker', needs: 'text', context: 'function ask_t (subagent)' },
+      { agentId: 'a1', agentName: 'Front', needs: 'interactive-audio', context: 'function to_t (transfer_agent)' },
+      { agentId: 'a2', agentName: 'Asker', needs: 'text', context: 'function ask_t (subagent)' },
     ];
     expect(() => assertKindChangeAllowed({ label: 'T', from: 'interactive-audio', to: 'text', referrers }))
       .toThrow('Agent "T" cannot change type from interactive-audio to text while these need it to be type interactive-audio: '
-        + 'agent "Front" a1 (function to_t (transfer_agent)). Change or remove those references first');
+        + 'agent "Front" (function to_t (transfer_agent)). Change or remove those references first');
     expect(() => assertKindChangeAllowed({ label: 'T', from: 'text', to: 'text', referrers })).not.toThrow();
     expect(() => assertKindChangeAllowed({ label: 'T', from: 'text', to: 'interactive-audio', referrers: referrers.slice(0, 1) })).not.toThrow();
+  });
+
+  test('a listener is named by its endpoint, or by when it was made, and an agent with no name by its id', () => {
+    const listener = (extra) => ({ instanceId: 'i1', agentId: 'a1', agentName: 'Holder', createdAt: made, needs: 'interactive-audio', context: 'listens on this agent', ...extra });
+    const message = (referrer) => {
+      try {
+        assertKindChangeAllowed({ label: 'T', from: 'interactive-audio', to: 'text', referrers: [referrer] });
+      } catch (err) {
+        return err.message.split(': ').slice(1).join(': ').replace('. Change or remove those references first', '');
+      }
+      return null;
+    };
+    expect(message(listener({ endpoint: '+442079460810' }))).toBe('the listener on agent "Holder" that answers +442079460810 (listens on this agent)');
+    expect(message(listener({ endpoint: 'registration Office PBX' }))).toBe('the listener on agent "Holder" that answers registration Office PBX (listens on this agent)');
+    expect(message(listener({ endpoint: null })))
+      .toBe('a browser listener, or a listener whose number was released, on agent "Holder", made 2026-12-01 10:15 UTC (listens on this agent)');
+    expect(message({ agentId: 'a1', agentName: null, needs: 'interactive-audio', context: 'function to_t (transfer_agent)' }))
+      .toBe('agent a1 (function to_t (transfer_agent))');
   });
 });
 
@@ -130,6 +150,10 @@ describe('a change of an agent\'s type while something refers to it', () => {
     agentId, type: 'livekit', key: 'k', userId: user.id, organisationId: user.organisationId, bridgedTransferToAgent,
   });
 
+  const minute = (date) => `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const browser = (agentName, instance) =>
+    `a browser listener, or a listener whose number was released, on agent "${agentName}", made ${minute(instance.createdAt)}`;
+
   /** The row and its version are as they were. */
   async function unchanged(agent) {
     const now = await Agent.findByPk(agent.id);
@@ -146,7 +170,7 @@ describe('a change of an agent\'s type while something refers to it', () => {
     const a = await voiceAgent('A', { functions: [target('transfer_agent', b.id, 'to_b')] });
     const res = await call(routes.putAgent, TO_TEXT, { agentId: b.id });
     expect(res.statusCode).toBe(400);
-    expect(res.body).toEqual(refusal('B', 'interactive-audio', 'text', [`agent "A" ${a.id} (function to_b (transfer_agent))`]));
+    expect(res.body).toEqual(refusal('B', 'interactive-audio', 'text', [`agent "A" (function to_b (transfer_agent))`]));
     await unchanged(b);
   });
 
@@ -155,7 +179,7 @@ describe('a change of an agent\'s type while something refers to it', () => {
     const a2 = await voiceAgent('A2', { functions: [target('subagent', c.id, 'ask_c')] });
     const res = await call(routes.putAgent, TO_VOICE, { agentId: c.id });
     expect(res.statusCode).toBe(400);
-    expect(res.body).toEqual(refusal('C', 'text', 'interactive-audio', [`agent "A2" ${a2.id} (function ask_c (subagent))`]));
+    expect(res.body).toEqual(refusal('C', 'text', 'interactive-audio', [`agent "A2" (function ask_c (subagent))`]));
     await unchanged(c);
   });
 
@@ -163,7 +187,7 @@ describe('a change of an agent\'s type while something refers to it', () => {
     const { set, reception, billing } = await team();
     const res = await call(routes.putAgent, TO_TEXT, { agentId: billing.id });
     expect(res.statusCode).toBe(400);
-    expect(res.body).toEqual(refusal('Billing', 'interactive-audio', 'text', [`agent "Reception" ${reception.id} (function to_billing (transfer_agent))`]));
+    expect(res.body).toEqual(refusal('Billing', 'interactive-audio', 'text', [`agent "Reception" (function to_billing (transfer_agent))`]));
     await unchanged(billing);
     expect((await AgentSet.findByPk(set.id)).version).toBe(set.version);
   });
@@ -171,7 +195,7 @@ describe('a change of an agent\'s type while something refers to it', () => {
   test('a set write that names only the member another member transfers to, turning it into a text agent: 400', async () => {
     const { set, reception, billing } = await team();
     await expect(patchAgentSetForAgent(set.id, { agents: [{ label: 'billing', ...TO_TEXT }] }, owner))
-      .rejects.toThrow(refusal('billing', 'interactive-audio', 'text', [`agent "Reception" ${reception.id} (function to_billing (transfer_agent))`]).message);
+      .rejects.toThrow(refusal('billing', 'interactive-audio', 'text', [`agent "Reception" (function to_billing (transfer_agent))`]).message);
     await unchanged(billing);
     expect((await AgentSet.findByPk(set.id)).version).toBe(set.version);
   });
@@ -184,7 +208,7 @@ describe('a change of an agent\'s type while something refers to it', () => {
       agents: [{ label: 'reception', name: 'Reception', modelName: VOICE_MODEL, prompt: 'R', functions: [] }, { label: 'billing', ...TO_TEXT }],
     }, { agentSetId: set.id });
     expect(res.statusCode).toBe(400);
-    expect(res.body).toEqual(refusal('billing', 'interactive-audio', 'text', [`agent "Outside" ${outside.id} (function to_billing (transfer_agent))`]));
+    expect(res.body).toEqual(refusal('billing', 'interactive-audio', 'text', [`agent "Outside" (function to_billing (transfer_agent))`]));
     await unchanged(billing);
   });
 
@@ -198,15 +222,17 @@ describe('a change of an agent\'s type while something refers to it', () => {
     const toText = await call(routes.putAgent, TO_TEXT, { agentId: back.id });
     expect(toText.statusCode).toBe(400);
     expect(toText.body).toEqual(refusal('Back', 'interactive-audio', 'text', [
-      [one.id, `listener ${one.id} of agent "Holder" ${holder.id} (bridgedTransferToAgent["9"])`],
-      [own.id, `listener ${own.id} of agent "Back" ${back.id} (listens on this agent)`],
+      [one.id, `${browser('Holder', one)} (bridgedTransferToAgent["9"])`],
+      [own.id, `${browser('Back', own)} (listens on this agent)`],
     ].sort(([x], [y]) => x.localeCompare(y)).map(([, named]) => named)));
+    expect(toText.body.message).not.toContain(one.id);
+    expect(toText.body.message).not.toContain(holder.id);
     await unchanged(back);
 
     const toVoice = await call(routes.putAgent, TO_VOICE, { agentId: summary.id });
     expect(toVoice.statusCode).toBe(400);
     expect(toVoice.body).toEqual(refusal('Summary', 'text', 'interactive-audio', [
-      `listener ${one.id} of agent "Holder" ${holder.id} (bridgedTransferToAgent["9"].summaryAgent)`,
+      `${browser('Holder', one)} (bridgedTransferToAgent["9"].summaryAgent)`,
     ]));
     await unchanged(summary);
   });
@@ -219,9 +245,41 @@ describe('a change of an agent\'s type while something refers to it', () => {
       options: { bridgedTransferToAgent: { 9: { agent: back.id, summaryAgent: summary.id } } },
     }, { validate: false });
     expect((await call(routes.putAgent, TO_TEXT, { agentId: back.id })).body)
-      .toEqual(refusal('Back', 'interactive-audio', 'text', [`agent "Holder" ${holder.id} (options.bridgedTransferToAgent["9"])`]));
+      .toEqual(refusal('Back', 'interactive-audio', 'text', [`agent "Holder" (options.bridgedTransferToAgent["9"])`]));
     expect((await call(routes.putAgent, TO_VOICE, { agentId: summary.id })).body)
-      .toEqual(refusal('Summary', 'text', 'interactive-audio', [`agent "Holder" ${holder.id} (options.bridgedTransferToAgent["9"].summaryAgent)`]));
+      .toEqual(refusal('Summary', 'text', 'interactive-audio', [`agent "Holder" (options.bridgedTransferToAgent["9"].summaryAgent)`]));
+  });
+
+  test('a listener with a number, one with a registration and one with neither are named by what they answer', async () => {
+    const back = await voiceAgent('Back');
+    const holder = await voiceAgent('Holder');
+    const numbered = await listener(holder.id, { 1: { agent: back.id } });
+    const number = `44${Date.now().toString().slice(-9)}`;
+    await PhoneNumber.create({ number, handler: 'livekit', organisationId: user.organisationId, instanceId: numbered.id });
+    const registered = await listener(holder.id, { 2: { agent: back.id } });
+    await PhoneRegistration.create({
+      name: 'Office PBX', handler: 'livekit', registrar: 'sip.example.com', username: `user-${randomUUID()}`, password: 'secret',
+      organisationId: user.organisationId, instanceId: registered.id,
+    });
+    const bare = await listener(back.id, null);
+
+    const res = await call(routes.putAgent, TO_TEXT, { agentId: back.id });
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual(refusal('Back', 'interactive-audio', 'text', [
+      [numbered.id, `the listener on agent "Holder" that answers +${number} (bridgedTransferToAgent["1"])`],
+      [registered.id, 'the listener on agent "Holder" that answers registration Office PBX (bridgedTransferToAgent["2"])'],
+      [bare.id, `${browser('Back', bare)} (listens on this agent)`],
+    ].sort(([x], [y]) => x.localeCompare(y)).map(([, named]) => named)));
+    await unchanged(back);
+  });
+
+  test('an agent with no name is named by its id', async () => {
+    const b = await voiceAgent('B');
+    const nameless = await Agent.create({
+      modelName: VOICE_MODEL, prompt: 'N', userId: user.id, organisationId: user.organisationId, functions: [target('transfer_agent', b.id, 'to_b')],
+    }, { validate: false });
+    const res = await call(routes.putAgent, TO_TEXT, { agentId: b.id });
+    expect(res.body).toEqual(refusal('B', 'interactive-audio', 'text', [`agent ${nameless.id} (function to_b (transfer_agent))`]));
   });
 
   test('a change that keeps the type is taken while others refer to the agent', async () => {
@@ -287,11 +345,9 @@ describe('a change of an agent\'s type while something refers to it', () => {
     };
     await session.runTurn('Make billing a text agent.', () => {});
 
-    const named = `agent "Reception" ${reception.id} (function to_billing (transfer_agent))`;
+    const named = `agent "Reception" (function to_billing (transfer_agent))`;
     expect(results).toHaveLength(2);
-    // The builder removes ids from an error before the model sees it.
-    expect(results[0]).toEqual({ error: maskInternalIds(refusal('billing', 'interactive-audio', 'text', [named]).message) });
-    expect(results[0].error).toContain('agent "Reception" (function to_billing (transfer_agent))');
+    expect(results[0]).toEqual({ error: refusal('billing', 'interactive-audio', 'text', [named]).message });
     // The whole-set save rewrites reception, so its own transfer is checked forwards.
     expect(JSON.stringify(results[1])).toMatch(/to_billing \(transfer_agent\) must target a interactive-audio agent/);
     await unchanged(billing);
@@ -313,7 +369,7 @@ describe('a change of an agent\'s type while something refers to it', () => {
 
     const refused = await call(routes.putAgent, TO_TEXT, { agentId: b.id });
     expect(refused.statusCode).toBe(400);
-    expect(refused.body).toEqual(refusal('B', 'interactive-audio', 'text', [`agent "Visible" ${visible.id} (function to_b (transfer_agent))`]));
+    expect(refused.body).toEqual(refusal('B', 'interactive-audio', 'text', [`agent "Visible" (function to_b (transfer_agent))`]));
     expect(refused.body.message).not.toContain('Hidden');
 
     await call(routes.putAgent, { functions: [] }, { agentId: visible.id });
