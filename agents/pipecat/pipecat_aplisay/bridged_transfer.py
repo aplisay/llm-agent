@@ -218,6 +218,9 @@ class BtaContext:
     stream_log: bool = False
     bridged_call: Optional[api_client.CallRecord] = None
     collector: Optional[Any] = None
+    # The transcription engines' usage (a BridgeSttMeter), written to the
+    # bridged record by end_bridged_record.
+    stt_meter: Optional[Any] = None
     # Consultative transfers only: the TransferAgent↔target briefing
     # conversation, snapshotted when the consult accept installs the bridge.
     # Seeded into the takeover call's ``aplisay.transfer.consultTranscript``.
@@ -384,9 +387,12 @@ async def finalise_bridge_recorder(recorder: Optional[Any], ctx: BtaContext) -> 
 
 async def end_bridged_record(ctx: BtaContext, reason: str) -> None:
     """End the bridged-segment record (idempotent — ``end_call`` guards
-    re-entry), flushing any batched transcript entries with it."""
+    re-entry), flushing any batched transcript entries with it. The
+    transcription's ``stt-bridge`` usage is written first."""
     if ctx.bridged_call is None:
         return
+    if ctx.stt_meter is not None:
+        await ctx.stt_meter.flush(ctx.bridged_call)
     try:
         await api_client.end_call(ctx.bridged_call, reason=reason)
     except Exception as e:  # noqa: BLE001
@@ -686,22 +692,30 @@ async def arm_voiceblender_bta_watch(
     # failed STT start must not break the bridge (or the DTMF watch).
     if ctx.transcribe and ctx.collector is not None:
         collector = ctx.collector
+        provider = ctx.transcribe.get("provider") or "elevenlabs"
+        # The container reports no usage and no model: a leg's audio is the
+        # time its STT ran, and the rows name the provider only.
+        meter = bt.BridgeSttMeter(provider)
+        ctx.stt_meter = meter
 
         async def _caller_text(text: str) -> None:
+            meter.final(bt.CALLER, text)
             await collector.add(bt.CALLER, text)
 
         async def _target_text(text: str) -> None:
+            meter.final(bt.TARGET, text)
             await collector.add(bt.TARGET, text)
 
         gateway.register_stt_watcher(caller_leg, _caller_text)
         gateway.register_stt_watcher(target_leg, _target_text)
-        for leg_id in (caller_leg, target_leg):
+        for leg_id, speaker in ((caller_leg, bt.CALLER), (target_leg, bt.TARGET)):
             try:
                 await gateway.start_leg_stt(
                     leg_id,
-                    provider=ctx.transcribe.get("provider") or "elevenlabs",
+                    provider=provider,
                     language=ctx.transcribe.get("language"),
                 )
+                meter.start_clock(speaker)
             except Exception as e:  # noqa: BLE001
                 logger.bind(leg_id=leg_id).warning(
                     f"bridgedTransferTranscribe: native STT start failed: {e}"
@@ -745,6 +759,8 @@ async def run_sipbridge_bta_watch(
             gateway.clear_takeover_session(session_id)
             await _end_call_quiet(payload.call, "bridged transfer-to-agent takeover failed")
             raise
+        # Before the record ends, so no audio is fed after its usage is written.
+        await stop_transcription()
         await end_bridged_record(
             ctx, f"Transfer target handed call back to agent {target.agent_id}"
         )
@@ -762,24 +778,45 @@ async def run_sipbridge_bta_watch(
     # build must not break the DTMF watch.
     caller_stt: Optional[bt.SttStream] = None
     target_stt: Optional[bt.SttStream] = None
+    meter: Optional[bt.BridgeSttMeter] = None
+
+    async def stop_transcription() -> None:
+        nonlocal caller_stt, target_stt
+        streams = (caller_stt, target_stt)
+        caller_stt = target_stt = None
+        for stream in streams:
+            if stream is not None:
+                await stream.stop()
+
     if ctx.transcribe and ctx.collector is not None:
         collector = ctx.collector
         try:
+            from .aux_stt import agent_stt_vendor
+            from .usage import stt_detail
             from .voice_session import build_stt_service
 
+            vendor = agent_stt_vendor(ctx.agent)
+            meter = bt.BridgeSttMeter(vendor["vendor"], vendor["model"])
+            ctx.stt_meter = meter
+
             async def _caller_text(text: str) -> None:
+                meter.final(bt.CALLER, text)
                 await collector.add(bt.CALLER, text)
 
             async def _target_text(text: str) -> None:
+                meter.final(bt.TARGET, text)
                 await collector.add(bt.TARGET, text)
 
-            caller_stt = bt.SttStream(build_stt_service(ctx.agent), _caller_text)
+            caller_service = build_stt_service(ctx.agent)
+            # The rows name the model the engine was built with.
+            meter.detail = stt_detail(meter.provider, caller_service) or meter.detail
+            caller_stt = bt.SttStream(caller_service, _caller_text)
             target_stt = bt.SttStream(build_stt_service(ctx.agent), _target_text)
             await caller_stt.start()
             await target_stt.start()
         except Exception as e:  # noqa: BLE001
             logger.warning(f"bridgedTransferTranscribe: STT tap setup failed: {e}")
-            caller_stt = target_stt = None
+            await stop_transcription()
 
     # Bridged-segment recording rides the same stereo tap (WP1.5).
     recorder = await maybe_start_bridge_recorder(ctx)
@@ -803,10 +840,17 @@ async def run_sipbridge_bta_watch(
                         await recorder.append_pcm(
                             frame.audio, frame.sample_rate, 2
                         )
-                    if caller_stt is not None:
+                    # Local copies: a takeover on the matcher's timeout task can
+                    # clear the variables between the two feeds.
+                    caller_feed, target_feed = caller_stt, target_stt
+                    if caller_feed is not None and target_feed is not None:
                         left, right = bt.split_stereo(frame.audio)
-                        await caller_stt.feed(left)
-                        await target_stt.feed(right)
+                        await caller_feed.feed(left)
+                        await target_feed.feed(right)
+                        if meter is not None and frame.sample_rate:
+                            # s16le mono: two bytes a sample.
+                            meter.audio(bt.CALLER, len(left) / 2 / frame.sample_rate * 1000.0)
+                            meter.audio(bt.TARGET, len(right) / 2 / frame.sample_rate * 1000.0)
                 continue
             if not isinstance(frame, InputTransportMessageFrame):
                 continue
@@ -828,9 +872,7 @@ async def run_sipbridge_bta_watch(
     finally:
         if matcher is not None:
             matcher.cancel()
-        for stream in (caller_stt, target_stt):
-            if stream is not None:
-                await stream.stop()
+        await stop_transcription()
         # Idempotent — a takeover already ended it with its own reason.
         await end_bridged_record(ctx, "Bridged call ended")
         await finalise_bridge_recorder(recorder, ctx)
