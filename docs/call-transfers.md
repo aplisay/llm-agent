@@ -736,7 +736,26 @@ Or with tuning (fields apply where the gateway runs its own STT — the voiceble
 - Like `bridgedTransferToAgent`, the option forces transfers onto the bridged path. It also works standalone (transcript + call record only, no DTMF hand-back).
 - **Media stays on the gateway fast path.** On voiceblender the container's native per-leg real-time STT runs and finals arrive as `stt.text` events; on sipbridge the bridge streams a decoded stereo *copy* (left = caller, right = target) of the relay to the worker, which runs one STT stream per channel — the RTP relay between the humans is untouched in both cases.
 - Transcription is best-effort: an STT failure never disturbs the bridged call or the DTMF watch.
+- **The transcription is metered as `stt-bridge` usage** on the bridged-segment call record. See [Billing the bridged-segment transcription](#billing-the-bridged-segment-transcription).
 - **Recording continues across the bridge on sipbridge.** When the original call's effective [recording](./call-recording.md) is enabled and a monitored bridge is installed (hand-back and/or transcription armed), the same stereo tap is also written to a recording on the bridged-segment call record — stereo, left = caller / right = target, encrypted with the same key semantics as the parent call, surfaced as the bridged record's `recordingId`. Recording alone never forces the bridged path; and the **voiceblender topology cannot record the bridged segment** (its native STT returns text, not audio), so bridged records there always have `recordingId: null`.
+
+### Billing the bridged-segment transcription
+
+The transcription runs two STT engines, one for each human, and each is a real vendor cost. Their usage is its own technology, `stt-bridge`, so it is never merged with the agent's `stt` or the side engines' `stt-aux` and `stt-output`. The rows go on the bridged-segment call record (`telephony:bridged-call`), the record the transcript is on, not on the original agent call. They are written once, finalised, when that record ends. Each unit is one row, summed over both humans:
+
+| Unit | What is counted |
+|------|-----------------|
+| `milliseconds` | Audio the engines received. LiveKit: the audio each engine reports it sent to the vendor. Pipecat with sipbridge: the audio the worker fed to each engine. Pipecat with voiceblender: how long each leg's native STT ran, because the container streams the leg to the vendor all the time and reports no usage. |
+| `characters` | Characters in the final transcripts. |
+
+An engine that never works (rejected credentials, a dead connection) meters nothing. On LiveKit it reports no audio sent. On Pipecat a leg's audio counts only once its engine has returned a transcript in this call, as for the [auxiliary STT](./auxiliary-stt.md#billing).
+
+| Topology | `provider` | `detail` |
+|----------|------------|----------|
+| LiveKit, Pipecat with sipbridge | The agent's STT vendor (`options.stt`, default `deepgram`) | The model the engine ran, as on `stt` rows (e.g. `deepgram/nova-3`, `deepgram/nova-3-general`) |
+| Pipecat with voiceblender | The option's `provider` (default `elevenlabs`) | None: the container does not say which model it ran |
+
+A rate card prices these rows only with `stt-bridge` lines. `GET /api/rate-components` advertises one `stt-bridge:<engine>` component per engine, including the voiceblender providers `elevenlabs` and `azure`. A card with no `stt-bridge` line leaves the rows uncosted (`no_line`). Calls made before the workers wrote these rows have none, and are not billed again. See [billing-calls-from-usage.md](./billing-calls-from-usage.md).
 
 ### Topology support
 

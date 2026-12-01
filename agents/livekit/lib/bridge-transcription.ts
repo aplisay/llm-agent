@@ -8,9 +8,9 @@
  * the muted agent participant stays connected to the room after
  * `detachPrimaryAgentMediaAfterBridge` (the same connection the
  * bridgedTransferToAgent DTMF watch rides on), so this module opens one
- * rtc-node {@link AudioStream} per bridged human — the caller and the
+ * rtc-node {@link AudioStream} per bridged human (the caller and the
  * transfer target are distinct room participants with their own audio
- * tracks — and pumps each into a side STT engine (aux-stt.ts
+ * tracks) and pumps each into a side STT engine (aux-stt.ts
  * `startSideSttEngine`, the engine the auxiliary STT runs on).
  *
  * STT vendor selection mirrors the worker's own pipeline resolution: the
@@ -276,7 +276,7 @@ function defaultOpenAudioStream(track: Track): AuxAudioSource {
  * fed from that participant's room audio track. Self-disposes when either
  * bridged leg disconnects or the room connection drops; the takeover path
  * disposes it explicitly, and ending the bridged record disposes it and
- * waits for its usage write. Never throws — transcription is best-effort.
+ * waits for its usage write. Never throws: transcription is best-effort.
  */
 export function armBridgedTranscription(
   params: ArmBridgedTranscriptionParams,

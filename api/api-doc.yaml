@@ -1307,6 +1307,8 @@ components:
             the gateway runs its own STT (the voiceblender topology; the sipbridge topology taps the
             bridged audio to the worker and uses the agent's configured STT, ignoring `provider`).
             Media stays on the gateway fast path in all cases — transcription is a tap, not a detour.
+            The engines' usage is metered as `stt-bridge` rows on the bridged-segment call record
+            (audio milliseconds and transcript characters, both humans summed).
             See docs/call-transfers.md.
           oneOf:
             - type: boolean
