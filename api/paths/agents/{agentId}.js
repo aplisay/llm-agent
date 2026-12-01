@@ -296,7 +296,9 @@ const agentUpdate = async (req, res) => {
       if (AGENT_TYPES.includes(values.type) && values.type !== agentKind(read)) {
         // The type compared under the lock is the one this check ran on.
         const referrers = await findKindReferrers([read.id], { where: scopeWhereForUser(res.locals.user) });
-        assertKindChangeAllowed({ label: read.name || read.id, from: agentKind(read), to: values.type, referrers: referrers.get(read.id) });
+        assertKindChangeAllowed({
+          label: read.name || read.label || null, agentId: read.id, from: agentKind(read), to: values.type, referrers: referrers.get(read.id),
+        });
       }
       // The checks run here, before the transaction: they may ask a voice vendor for its list.
       read.set(values);

@@ -241,7 +241,7 @@ a way that needs the type it has. A `transfer_agent` function, a hand-back
 `bridgedTransferToAgent` agent (on an agent or as a listener's override) and a
 listener on the agent itself need `interactive-audio`. A `subagent` or
 `delegate` function and a hand-back `summaryAgent` need `text`. The message
-names each referring agent by its name (by its id only when it has none), and
+names each referring agent by its name (or as an agent with no name), and
 each listener by the number or registration it answers. A listener with
 neither is named as a browser listener, or one whose number was released, with
 the time it was made. Change or remove those references first. It applies to
