@@ -1980,6 +1980,16 @@ export class RealtimeSession extends llm.RealtimeSession {
       "handleTranscript - received final transcript event"
     );
 
+    if (event.role === "user" && event.medium === "text") {
+      // Ultravox echoes each user_text_message we send (generateReply's
+      // userInput, such as keypad digits) as a user transcript. The SDK logged
+      // the message when it sent it, so passing the echo on would log it again,
+      // and could reset a spoken turn still in progress or interrupt the agent
+      // in text-output mode.
+      this.#logger.debug({ ordinal: event.ordinal }, "ignoring echo of a user text message");
+      return;
+    }
+
     if (event.role === "user") {
       // A new ordinal is a new turn: drop anything left over from a turn that was
       // abandoned without a final frame rather than prefixing it onto this one.
