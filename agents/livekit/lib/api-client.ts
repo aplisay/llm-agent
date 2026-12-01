@@ -753,6 +753,19 @@ export function setBeforeCallEnd(hook: ((call: Call) => Promise<void>) | null): 
   beforeCallEnd = hook;
 }
 
+const callEndTasks = new WeakMap<object, Array<() => Promise<void>>>();
+
+/**
+ * Work one call's end() awaits before it sends the end request, after the
+ * job-wide hook. Every path that ends the record waits for it, so the job
+ * cannot exit first.
+ */
+export function addCallEndTask(call: Call, task: () => Promise<void>): void {
+  const tasks = callEndTasks.get(call) ?? [];
+  tasks.push(task);
+  callEndTasks.set(call, tasks);
+}
+
 export async function createCall(callData: {
   id?: string;
   parentId?: string;
@@ -836,6 +849,13 @@ export async function createCall(callData: {
       await beforeCallEnd?.(call).catch((err) => {
         logger.warn({ callId: call.id, err }, "before-end hook failed; ending the call anyway");
       });
+      await Promise.all(
+        (callEndTasks.get(call) ?? []).splice(0).map((task) =>
+          task().catch((err) => {
+            logger.warn({ callId: call.id, err }, "call end task failed; ending the call anyway");
+          }),
+        ),
+      );
       const body: any = {
         reason,
         userId: call.userId,

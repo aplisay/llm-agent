@@ -288,7 +288,7 @@ export interface ArmBridgedTransferWatchParams {
    */
   bridgeTranscription?: {
     render(): string;
-    dispose(): void;
+    dispose(): Promise<void>;
   } | null;
   runtime: BridgedTakeoverRuntime;
   setBridgedParticipant: (p: SipParticipant | null) => void;
@@ -400,15 +400,14 @@ export function armBridgedTransferWatch(
           setBridgedParticipant(null);
           setBridgedCallRecord(null);
           // Stop the bridged-segment transcription before the target is
-          // removed (the transcript snapshot was taken at match time).
-          try {
-            bridgeTranscription?.dispose();
-          } catch (e) {
+          // removed (the transcript snapshot was taken at match time). Not
+          // awaited here: the bridged record's end() below waits for its usage write.
+          void bridgeTranscription?.dispose().catch((e) => {
             logger.warn(
               { e },
               "bridgedTransferToAgent: bridge transcription dispose failed",
             );
-          }
+          });
           try {
             await removeParticipant(roomName, targetIdentity);
           } catch (e) {
