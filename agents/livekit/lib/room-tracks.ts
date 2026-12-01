@@ -1,9 +1,4 @@
-/**
- * Resolve a room participant and its subscribed audio track, waiting for
- * either to appear. Shared by the side STT engines that tap a participant's
- * audio: the auxiliary STT (aux-stt.ts) and the bridged-segment
- * transcription (bridge-transcription.ts).
- */
+/** Participant and audio track lookups shared by aux-stt.ts and bridge-transcription.ts. */
 
 import { RoomEvent, TrackKind } from "@livekit/rtc-node";
 import type {

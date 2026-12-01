@@ -20,8 +20,7 @@ B-party occupies the agent slot of a two-party transcript) and renders the
 merged history for the takeover agent's prompt. See ``bridged_transfer.py``
 and ``docs/call-transfers.md``.
 
-Both engines are a real vendor cost: a :class:`BridgeSttMeter` writes their
-usage as ``stt-bridge`` rows on the bridged-segment call record when it ends.
+Usage is metered by :class:`BridgeSttMeter`.
 """
 
 from __future__ import annotations
@@ -120,17 +119,8 @@ class _LegUsage:
 
 
 class BridgeSttMeter:
-    """Usage of the two bridged-segment STT engines, written by :meth:`flush`
-    as ``stt-bridge`` rows on the bridged call record, once and finalised.
-
-    Neither Pipecat's STT services nor voiceblender's native STT report how much
-    audio the vendor accepted, so each leg's audio is held back until that leg's
-    engine returns its first transcript, as ``aux_stt.py`` does: an engine that
-    never transcribes (rejected credentials, a dead connection) meters nothing.
-    Audio comes from :meth:`audio` (sipbridge: the PCM fed to the engine) or from
-    :meth:`start_clock` (voiceblender: how long the native STT ran, since it
-    streams the leg to the vendor all the time).
-    """
+    """``stt-bridge`` usage of the two bridged-segment engines. See
+    docs/call-transfers.md ("Billing the bridged-segment transcription")."""
 
     def __init__(
         self,

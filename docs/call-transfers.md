@@ -741,7 +741,7 @@ Or with tuning (fields apply where the gateway runs its own STT — the voiceble
 
 ### Billing the bridged-segment transcription
 
-The transcription runs two STT engines, one for each human, and each is a real vendor cost. Their usage is its own technology, `stt-bridge`, so it is never merged with the agent's `stt` or the side engines' `stt-aux` and `stt-output`. The rows go on the bridged-segment call record (`telephony:bridged-call`), the record the transcript is on, not on the original agent call. They are written once, finalised, when that record ends. Each unit is one row, summed over both humans:
+The transcription runs two STT engines, one for each human, and each is a real vendor cost. Their usage is its own technology, `stt-bridge`, so it is never merged with the agent's `stt` or the side engines' `stt-aux` and `stt-output`. The rows go on the bridged-segment call record (`telephony:bridged-call`), the record the transcript is on, not on the original agent call. They are written once, finalised, when that record ends. Writing them does not make the call longer: the worker tells the API how long it held the end request, and the API sets the end time that much earlier. Each unit is one row, summed over both humans:
 
 | Unit | What is counted |
 |------|-----------------|
@@ -752,7 +752,7 @@ An engine that never works (rejected credentials, a dead connection) meters noth
 
 | Topology | `provider` | `detail` |
 |----------|------------|----------|
-| LiveKit, Pipecat with sipbridge | The agent's STT vendor (`options.stt`, default `deepgram`) | The model the engine ran, as on `stt` rows (e.g. `deepgram/nova-3`, `deepgram/nova-3-general`) |
+| LiveKit, Pipecat with sipbridge | The agent's STT vendor (`options.stt`, default `deepgram`) | The model the engine ran, as on `stt` rows (e.g. `deepgram/nova-3`, `deepgram/nova-3-general`). None if the LiveKit worker cannot resolve the model. |
 | Pipecat with voiceblender | The option's `provider` (default `elevenlabs`) | None: the container does not say which model it ran |
 
 A rate card prices these rows only with `stt-bridge` lines. `GET /api/rate-components` advertises one `stt-bridge:<engine>` component per engine, including the voiceblender providers `elevenlabs` and `azure`. A card with no `stt-bridge` line leaves the rows uncosted (`no_line`). Calls made before the workers wrote these rows have none, and are not billed again. See [billing-calls-from-usage.md](./billing-calls-from-usage.md).

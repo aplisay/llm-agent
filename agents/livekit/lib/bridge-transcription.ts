@@ -33,13 +33,8 @@
  * convention (`instance.streamLog`), and renders the merged history for the
  * takeover agent's prompt.
  *
- * Metering: both engines are a real vendor cost, so their usage is written
- * as `stt-bridge` rows on the bridged-segment call record (the record the
- * transcript is on), summed over the two legs. As for the auxiliary STT,
- * milliseconds are the audio each engine reported sending to the vendor, so a
- * dead engine meters nothing, and characters are those of the final
- * transcripts. The rows are written once, finalised, when the transcription
- * is disposed; the bridged record's end() waits for that write.
+ * Usage is metered as `stt-bridge` rows on the bridged record: see
+ * docs/call-transfers.md ("Billing the bridged-segment transcription").
  *
  * Everything here is best-effort: an STT failure must never disturb the
  * bridged call or the DTMF watch. See the pipecat reference implementation
@@ -83,6 +78,9 @@ const SPEAKER_LOG_TYPE: Record<string, string> = {
 
 /** Both bridged humans are telephony audio; STT streams resample as needed. */
 const BRIDGE_STT_SAMPLE_RATE = 16000;
+
+/** How long dispose() waits for the engines to stop before it writes the usage they reported. */
+export const ENGINE_STOP_TIMEOUT_MS = 3_000;
 
 /** Normalised `options.bridgedTransferTranscribe`. `provider` is unused on LiveKit. */
 export interface BridgedTranscribeConfig {
@@ -216,7 +214,8 @@ export function resolveBridgeSttVendor(agent: Agent, language?: string | null): 
       typeof configured === "string"
         ? configured.split("/")[0]?.split(":")[0]?.trim().toLowerCase()
         : undefined;
-    return vendor ? { vendor } : {};
+    // Deepgram is what buildBridgeStt runs when the agent names no STT.
+    return { vendor: vendor || "deepgram" };
   }
 }
 
@@ -224,10 +223,7 @@ export function resolveBridgeSttVendor(agent: Agent, language?: string | null): 
 export interface BridgeTranscriptionHandle {
   /** Chronologically merged `> caller:` / `> transfer target:` lines so far. */
   render(): string;
-  /**
-   * Stop both engines, let each report its last usage, and write the
-   * `stt-bridge` rows to the bridged call record. Idempotent.
-   */
+  /** Stop both engines and write their `stt-bridge` usage. Idempotent. */
   dispose(): Promise<void>;
   /** Usage so far, summed over both legs. */
   readonly usage: { milliseconds: number; characters: number };
@@ -316,7 +312,7 @@ export function armBridgedTranscription(
         agentId: bridgedCall.agentId,
         technology: BRIDGE_STT_TECHNOLOGY,
         provider: vendor.vendor,
-        detail: vendor.detail || vendor.vendor || BRIDGE_STT_TECHNOLOGY,
+        detail: vendor.detail,
         unit,
         quantity: Math.round(usage[unit]),
         mode: "set",
@@ -346,7 +342,17 @@ export function armBridgedTranscription(
           logger.debug({ e, roomName }, "bridgedTransferTranscribe: cleanup step failed");
         }
       }
-      await Promise.all(engines.map((engine) => engine.dispose()));
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        Promise.all(engines.map((engine) => engine.dispose())),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            logger.warn({ roomName }, "bridgedTransferTranscribe: engines did not stop in time; writing the usage reported so far");
+            resolve();
+          }, ENGINE_STOP_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
       await writeUsage();
       logger.info(
         { roomName, entries: collector.length, ...usage },

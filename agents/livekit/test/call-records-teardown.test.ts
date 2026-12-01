@@ -45,6 +45,18 @@ test("end() ends the consult and the call, and the call does not wait for the co
   assert.deepEqual(s.done, ["usage flushed", "call: Session closed", "transfer: Session closed"]);
 });
 
+test("settle() waits for tracked work, and a failing one does not reject it", async () => {
+  const s = steps();
+  const records = createCallRecordsTeardown(s.steps);
+  let done = false;
+  records.track(sleep(30).then(() => void (done = true)));
+  records.track(Promise.reject(new Error("bridged record end failed")));
+
+  await records.settle("shutdown");
+
+  assert.equal(done, true);
+});
+
 test("end() runs once; a later call shares the first run and its reason", async () => {
   const s = steps({ callMs: 20 });
   const records = createCallRecordsTeardown(s.steps);

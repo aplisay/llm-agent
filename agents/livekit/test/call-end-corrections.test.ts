@@ -1,6 +1,11 @@
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { addCallEndTask, createCall, setBeforeCallEnd } from "../lib/api-client.js";
+import {
+  addCallEndTask,
+  CALL_END_TASKS_TIMEOUT_MS,
+  createCall,
+  setBeforeCallEnd,
+} from "../lib/api-client.js";
 import logger from "../lib/logger.js";
 
 // call.end() runs the before-end hook (the transcript time corrections)
@@ -92,6 +97,42 @@ test("a call's own end tasks finish before its end request, once, and a failing 
   await Promise.all([call.end("a"), call.end("b")]);
 
   assert.deepEqual(ran, ["usage"]);
+  assert.equal(endBodies.length, 1);
+});
+
+test("the end request says how long end() held it", async () => {
+  const call = await newCall();
+  addCallEndTask(call, () => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+
+  await call.end("normal");
+
+  assert.ok(endBodies[0].endDelayMs >= 25, `endDelayMs ${endBodies[0].endDelayMs}`);
+});
+
+test("a task added after end() has taken its tasks runs at once", async () => {
+  const call = await newCall();
+  await call.end("normal");
+  let ran = false;
+
+  addCallEndTask(call, async () => {
+    ran = true;
+  });
+
+  assert.equal(ran, true);
+  assert.equal(endBodies.length, 1);
+});
+
+test("an end task that never settles does not stop the call ending", async (t) => {
+  const call = await newCall();
+  addCallEndTask(call, () => new Promise<void>(() => {}));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const ending = call.end("normal");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(endBodies.length, 0);
+  t.mock.timers.tick(CALL_END_TASKS_TIMEOUT_MS);
+  await ending;
+
   assert.equal(endBodies.length, 1);
 });
 

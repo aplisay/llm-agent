@@ -8,6 +8,7 @@ connects to a vendor.
 from __future__ import annotations
 
 import asyncio
+import time
 import types
 
 from pipecat_aplisay import api_client
@@ -62,8 +63,8 @@ def _capture(monkeypatch) -> list:
     async def save_usage(records):
         events.append(("usage", records))
 
-    async def end_call(call, reason=None):
-        events.append(("end", call.id))
+    async def end_call(call, reason=None, ended_at=None):
+        events.append(("end", call.id, ended_at))
 
     monkeypatch.setattr(api_client, "save_usage", save_usage)
     monkeypatch.setattr(api_client, "end_call", end_call)
@@ -149,7 +150,59 @@ class TestEndBridgedRecord:
     def test_no_transcription_ends_without_usage(self, monkeypatch):
         events = _capture(monkeypatch)
         asyncio.run(end_bridged_record(_ctx(), "Bridged call ended"))
-        assert events == [("end", "bridged-1")]
+        assert [e[:2] for e in events] == [("end", "bridged-1")]
+
+    def test_the_end_time_is_taken_before_the_usage_write(self, monkeypatch):
+        events = _capture(monkeypatch)
+        usage_started: list = []
+
+        async def slow_save_usage(records):
+            usage_started.append(time.monotonic())
+            await asyncio.sleep(0.05)
+
+        monkeypatch.setattr(api_client, "save_usage", slow_save_usage)
+        ctx = _ctx()
+        ctx.stt_meter = BridgeSttMeter("deepgram")
+        ctx.stt_meter.final(bt.CALLER, "hello")
+        asyncio.run(end_bridged_record(ctx, "Bridged call ended"))
+        [(_, _, ended_at)] = events
+        assert ended_at <= usage_started[0]
+
+    def test_a_given_end_time_is_passed_on(self, monkeypatch):
+        events = _capture(monkeypatch)
+        asyncio.run(end_bridged_record(_ctx(), "Bridged call ended", 12.5))
+        assert events == [("end", "bridged-1", 12.5)]
+
+
+class TestEndCallDelay:
+    def _sent(self, monkeypatch) -> list:
+        sent: list = []
+
+        async def _request(method, path, body=None, **_kwargs):
+            sent.append(body)
+            return {}
+
+        monkeypatch.setattr(api_client, "_request", _request)
+        return sent
+
+    def _call(self) -> api_client.CallRecord:
+        return api_client.CallRecord(id="c1", userId="u", organisationId="o", instanceId="i", agentId="a")
+
+    def test_end_call_sends_how_long_it_held_the_request(self, monkeypatch):
+        sent = self._sent(monkeypatch)
+        asyncio.run(api_client.end_call(self._call(), "normal", ended_at=time.monotonic() - 1.5))
+        assert 1500 <= sent[0]["endDelayMs"] < 2500
+
+    def test_by_default_the_delay_is_the_before_end_wait(self, monkeypatch):
+        sent = self._sent(monkeypatch)
+        call = self._call()
+
+        async def hook(_call):
+            await asyncio.sleep(0.05)
+
+        call.set_before_end(hook)
+        asyncio.run(api_client.end_call(call, "normal"))
+        assert 50 <= sent[0]["endDelayMs"] < 1000
 
 
 class _FakeVoiceblenderGateway:
@@ -235,6 +288,8 @@ class _FakeSttStream:
             await self.on_final(self.text)
 
     async def stop(self) -> None:
+        if not self.stopped:
+            self.stopped_at = time.monotonic()
         self.stopped = True
 
 
@@ -289,4 +344,6 @@ class TestSipbridgeBridgeUsage:
         assert ms["detail"] == "deepgram/nova-3-general"
         assert rows[(BRIDGE_STT_TECHNOLOGY, "characters")]["quantity"] == len("hello")
         assert all(s.stopped for s in _FakeSttStream.instances)
+        # The bridge's end time is taken before the streams are stopped.
+        assert events[-1][2] <= min(s.stopped_at for s in _FakeSttStream.instances)
         assert "> caller: hello" in ctx.collector.render()

@@ -43,6 +43,7 @@ See ``docs/call-transfers.md`` (“Human to agent transfers”).
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
@@ -385,16 +386,21 @@ async def finalise_bridge_recorder(recorder: Optional[Any], ctx: BtaContext) -> 
         logger.warning(f"bridged transfer: recording metadata PUT failed: {e}")
 
 
-async def end_bridged_record(ctx: BtaContext, reason: str) -> None:
+async def end_bridged_record(
+    ctx: BtaContext, reason: str, ended_at: Optional[float] = None
+) -> None:
     """End the bridged-segment record (idempotent — ``end_call`` guards
     re-entry), flushing any batched transcript entries with it. The
-    transcription's ``stt-bridge`` usage is written first."""
+    transcription's ``stt-bridge`` usage is written first. ``ended_at`` is a
+    ``time.monotonic()`` reading of when the bridge ended; the default is now."""
     if ctx.bridged_call is None:
         return
+    if ended_at is None:
+        ended_at = time.monotonic()
     if ctx.stt_meter is not None:
         await ctx.stt_meter.flush(ctx.bridged_call)
     try:
-        await api_client.end_call(ctx.bridged_call, reason=reason)
+        await api_client.end_call(ctx.bridged_call, reason=reason, ended_at=ended_at)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"bridged transfer: ending bridged record failed: {e}")
 
@@ -657,11 +663,12 @@ async def arm_voiceblender_bta_watch(
             gateway.clear_takeover_session(session_id)
             await _end_call_quiet(payload.call, "bridged transfer-to-agent takeover failed")
             raise
+        ended_at = time.monotonic()
         if ctx.transcribe:
             await gateway.stop_leg_stt(caller_leg)
         gateway.clear_bta_watcher(target_leg, caller_leg)
         await end_bridged_record(
-            ctx, f"Transfer target handed call back to agent {target.agent_id}"
+            ctx, f"Transfer target handed call back to agent {target.agent_id}", ended_at
         )
 
     matcher: Optional[DtmfSequenceMatcher] = None
@@ -759,10 +766,11 @@ async def run_sipbridge_bta_watch(
             gateway.clear_takeover_session(session_id)
             await _end_call_quiet(payload.call, "bridged transfer-to-agent takeover failed")
             raise
+        ended_at = time.monotonic()
         # Before the record ends, so no audio is fed after its usage is written.
         await stop_transcription()
         await end_bridged_record(
-            ctx, f"Transfer target handed call back to agent {target.agent_id}"
+            ctx, f"Transfer target handed call back to agent {target.agent_id}", ended_at
         )
         # The bridge tears this monitor WS down as part of the unbridge;
         # the receive loop below unwinds on the disconnect.
@@ -870,10 +878,11 @@ async def run_sipbridge_bta_watch(
     except Exception as e:  # noqa: BLE001
         logger.warning(f"bridged transfer: sipbridge monitor loop ended: {e}")
     finally:
+        ended_at = time.monotonic()
         if matcher is not None:
             matcher.cancel()
         await stop_transcription()
         # Idempotent — a takeover already ended it with its own reason.
-        await end_bridged_record(ctx, "Bridged call ended")
+        await end_bridged_record(ctx, "Bridged call ended", ended_at)
         await finalise_bridge_recorder(recorder, ctx)
         logger.info("bridged transfer: sipbridge monitor loop finished")

@@ -144,6 +144,23 @@ test("resolveBridgeSttVendor: the agent's pipeline STT, with the transcribe lang
   assert.equal(agent.options.stt.language, "en", "input not mutated");
 });
 
+test("resolveBridgeSttVendor: an STT that cannot be resolved falls back to its vendor, else deepgram", () => {
+  const unresolvable = (vendor?: string) =>
+    ({
+      id: "a",
+      options: {
+        stt: {
+          vendor,
+          get language(): string {
+            throw new Error("bad language");
+          },
+        },
+      },
+    }) as any;
+  assert.deepEqual(resolveBridgeSttVendor(unresolvable("assemblyai")), { vendor: "assemblyai" });
+  assert.deepEqual(resolveBridgeSttVendor(unresolvable()), { vendor: "deepgram" });
+});
+
 function fakeRoom() {
   const handlers = new Map<any, (...a: any[]) => void>();
   return {

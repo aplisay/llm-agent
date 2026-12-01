@@ -754,13 +754,22 @@ export function setBeforeCallEnd(hook: ((call: Call) => Promise<void>) | null): 
 }
 
 const callEndTasks = new WeakMap<object, Array<() => Promise<void>>>();
+const callEndTasksTaken = new WeakSet<object>();
+
+/** How long end() waits for a call's end tasks before it ends the call anyway. */
+export const CALL_END_TASKS_TIMEOUT_MS = 5_000;
 
 /**
- * Work one call's end() awaits before it sends the end request, after the
- * job-wide hook. Every path that ends the record waits for it, so the job
- * cannot exit first.
+ * Work this call's end() awaits before the end request, so the job cannot exit
+ * first. A task added after end() has taken its tasks runs at once.
  */
 export function addCallEndTask(call: Call, task: () => Promise<void>): void {
+  if (callEndTasksTaken.has(call)) {
+    void task().catch((err) => {
+      logger.warn({ callId: call.id, err }, "call end task failed");
+    });
+    return;
+  }
   const tasks = callEndTasks.get(call) ?? [];
   tasks.push(task);
   callEndTasks.set(call, tasks);
@@ -844,22 +853,38 @@ export async function createCall(callData: {
     (call as any)._endCalled = true;
 
     logger.debug({ call, reason, transactionLogCount: transactionLogs?.length }, "logging ending call");
+    const endCalledAt = performance.now();
     // Stored before any await, so a concurrent end() gets this same promise.
     const endPromise = (async () => {
       await beforeCallEnd?.(call).catch((err) => {
         logger.warn({ callId: call.id, err }, "before-end hook failed; ending the call anyway");
       });
-      await Promise.all(
-        (callEndTasks.get(call) ?? []).splice(0).map((task) =>
-          task().catch((err) => {
-            logger.warn({ callId: call.id, err }, "call end task failed; ending the call anyway");
-          }),
+      const tasks = (callEndTasks.get(call) ?? []).splice(0);
+      callEndTasksTaken.add(call);
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        Promise.all(
+          tasks.map((task) =>
+            task().catch((err) => {
+              logger.warn({ callId: call.id, err }, "call end task failed; ending the call anyway");
+            }),
+          ),
         ),
-      );
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            logger.warn({ callId: call.id }, "call end tasks timed out; ending the call anyway");
+            resolve();
+          }, CALL_END_TASKS_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
       const body: any = {
         reason,
         userId: call.userId,
-        organisationId: call.organisationId
+        organisationId: call.organisationId,
+        // The API dates the end this long before the request arrives, so the
+        // waits above do not lengthen the call.
+        endDelayMs: Math.round(performance.now() - endCalledAt),
       };
       // Use provided transactionLogs, or fall back to batched logs on call object
       const logsToSend = transactionLogs || (call as any).batchedTransactionLogs;
