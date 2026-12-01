@@ -8,6 +8,7 @@ import express from 'express';
 import request from 'supertest';
 import { testDbConnection, bootstrapDatabase, workerDatabase } from './setup/test-db-config.js';
 import { setupRealDatabase, teardownRealDatabase } from './setup/database-test-wrapper.js';
+import { serveLocal, closeServer } from './lib/local-server.js';
 
 const database = `${workerDatabase()}_bootstrap`;
 const KEY = 'bootstrap-test-key-0123456789abcdefghij';
@@ -31,7 +32,7 @@ const log = {
 
 let bootstrap, bootstrapFromEnv, BootstrapError;
 let User, Organisation, AuthKey, Agent;
-let app;
+let server;
 
 beforeAll(async () => {
   await adminQuery(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
@@ -49,7 +50,7 @@ beforeAll(async () => {
   const { default: initAuth } = await import('../middleware/auth.js');
   const { can } = await import('../lib/auth/permissions.js');
 
-  app = express();
+  const app = express();
   app.use((req, res, next) => { req.log = log; next(); });
   initAuth(app, log);
   app.get('/api/agents', async (req, res) => {
@@ -63,9 +64,11 @@ beforeAll(async () => {
       agents: agents.map((agent) => agent.id),
     });
   });
+  server = await serveLocal(app);
 }, 120000);
 
 afterAll(async () => {
+  await closeServer(server);
   await teardownRealDatabase();
   await adminQuery(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
 });
@@ -100,7 +103,7 @@ describe('first-boot bootstrap', () => {
     const [first, second, early] = await Promise.all([
       bootstrapFromEnv({ log, env: { BOOTSTRAP_API_KEY: KEY } }),
       bootstrapFromEnv({ log, env: { BOOTSTRAP_API_KEY: KEY } }),
-      request(app).get('/api/agents').set('Authorization', `Bearer ${KEY}`),
+      request(server).get('/api/agents').set('Authorization', `Bearer ${KEY}`),
     ]);
     const results = [first, second];
 
@@ -134,7 +137,7 @@ describe('first-boot bootstrap', () => {
       organisationId: user.organisationId,
     });
 
-    const response = await request(app).get('/api/agents').set('Authorization', `Bearer ${KEY}`);
+    const response = await request(server).get('/api/agents').set('Authorization', `Bearer ${KEY}`);
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({
@@ -147,10 +150,10 @@ describe('first-boot bootstrap', () => {
   });
 
   it('rejects a request with no key or the wrong key', async () => {
-    const none = await request(app).get('/api/agents');
+    const none = await request(server).get('/api/agents');
     expect(none.status).toBe(401);
 
-    const wrong = await request(app).get('/api/agents').set('Authorization', 'Bearer not-the-bootstrap-key-0123456789abcdef');
+    const wrong = await request(server).get('/api/agents').set('Authorization', 'Bearer not-the-bootstrap-key-0123456789abcdef');
     expect(wrong.status).toBe(401);
   });
 

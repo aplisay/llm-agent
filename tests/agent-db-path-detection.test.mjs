@@ -3,12 +3,13 @@ import http from 'node:http';
 import express from 'express';
 import request from 'supertest';
 import { setupRealDatabase, teardownRealDatabase } from './setup/database-test-wrapper.js';
+import { serveLocal, closeServer } from './lib/local-server.js';
 
 const log = { info() {}, warn() {}, error() {}, debug() {}, child() { return this; } };
 const SHARED = 'agent-db-path-test-token';
 
 describe('agent-db path detection', () => {
-  let app;
+  let server;
   let savedToken;
 
   beforeAll(async () => {
@@ -17,13 +18,15 @@ describe('agent-db path detection', () => {
     process.env.SHARED_API_TOKEN = SHARED;
     await setupRealDatabase();
     const { default: initAuth } = await import('../middleware/auth.js');
-    app = express();
+    const app = express();
     app.use((req, res, next) => { req.log = log; next(); });
     initAuth(app, log);
     app.get('/api/agent-db/agent', (req, res) => res.json({ principal: res.locals.user?.id }));
+    server = await serveLocal(app);
   });
 
   afterAll(async () => {
+    await closeServer(server);
     if (savedToken === undefined) delete process.env.SHARED_API_TOKEN;
     else process.env.SHARED_API_TOKEN = savedToken;
     await teardownRealDatabase();
@@ -35,36 +38,30 @@ describe('agent-db path detection', () => {
     '/API/agent-db/agent',
     '/api/Agent-DB/agent',
   ])('%s without the shared token gets the agent-db answer', async (path) => {
-    const res = await request(app).get(path);
+    const res = await request(server).get(path);
     expect(res.status).toBe(403);
     expect(res.body.message).toMatch(/agent-db is internal only/);
   });
 
   test('an absolute-form request target gets the agent-db answer', async () => {
-    const server = app.listen(0, '127.0.0.1');
-    await new Promise((resolve) => server.once('listening', resolve));
-    try {
-      const { port } = server.address();
-      const status = await new Promise((resolve, reject) => {
-        http.get({ host: '127.0.0.1', port, path: `http://127.0.0.1:${port}/api/agent-db/agent` }, (res) => {
-          res.resume();
-          resolve(res.statusCode);
-        }).on('error', reject);
-      });
-      expect(status).toBe(403);
-    } finally {
-      server.close();
-    }
+    const { port } = server.address();
+    const status = await new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: `http://127.0.0.1:${port}/api/agent-db/agent` }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      }).on('error', reject);
+    });
+    expect(status).toBe(403);
   });
 
   test('the shared token reaches the route whatever the letter case', async () => {
-    const res = await request(app).get('/API/agent-db/agent').set('x-shared-token', SHARED);
+    const res = await request(server).get('/API/agent-db/agent').set('x-shared-token', SHARED);
     expect(res.status).toBe(200);
     expect(res.body.principal).toBe('system');
   });
 
   test('a path that only begins with the same letters is not an agent-db path', async () => {
-    const res = await request(app).get('/api/agent-dbx');
+    const res = await request(server).get('/api/agent-dbx');
     expect(res.body?.message ?? '').not.toMatch(/agent-db is internal only/);
   });
 });

@@ -6,8 +6,12 @@ import cors from 'cors';
 import request from 'supertest';
 import { mountBetterAuth } from '../lib/auth/mount.js';
 import { corsOrigins } from '../lib/cors-origins.js';
+import { serverList } from './lib/local-server.js';
 
-function app() {
+const servers = serverList();
+afterEach(servers.closeAll);
+
+async function app() {
   const server = express();
   server.use(cors({
     origin: corsOrigins({ CORS_ORIGINS: 'https://playground.example.com' }),
@@ -21,11 +25,11 @@ function app() {
     gate: (req, res, next) => next(),
     handler: (req, res) => { seen.push(req.method); res.status(req.method === 'OPTIONS' ? 404 : 200).json({ ok: true }); },
   });
-  return { server, seen };
+  return { server: await servers.serve(server), seen };
 }
 
 test('a preflight from an allowed origin gets 204 with CORS headers, without reaching better-auth', async () => {
-  const { server, seen } = app();
+  const { server, seen } = await app();
   const res = await request(server)
     .options('/api/auth/sign-in/email')
     .set('Origin', 'https://playground.example.com')
@@ -38,7 +42,7 @@ test('a preflight from an allowed origin gets 204 with CORS headers, without rea
 });
 
 test('a preflight from another origin gets no CORS headers', async () => {
-  const { server } = app();
+  const { server } = await app();
   const res = await request(server)
     .options('/api/auth/sign-in/email')
     .set('Origin', 'https://evil.example.com')
@@ -47,7 +51,7 @@ test('a preflight from another origin gets no CORS headers', async () => {
 });
 
 test('other methods still reach better-auth', async () => {
-  const { server, seen } = app();
+  const { server, seen } = await app();
   const res = await request(server).post('/api/auth/sign-in/email').set('Origin', 'https://playground.example.com').send({});
   expect(res.status).toBe(200);
   expect(seen).toEqual(['POST']);

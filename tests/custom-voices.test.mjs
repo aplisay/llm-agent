@@ -8,6 +8,7 @@ import express from 'express';
 import openapi from 'express-openapi';
 import request from 'supertest';
 import yaml from 'js-yaml';
+import { serverList } from './lib/local-server.js';
 
 /**
  * Custom voices (docs/custom-voices.md): POST /models/{modelName}/voices/{locale}
@@ -46,6 +47,9 @@ const REALTIME = 'pipecat:openai/gpt-realtime';
 const PROMPT = 'A warm, unhurried woman in her forties with a soft southern English accent, at a relaxed pace.';
 
 const mockVoices = { listVoices: async () => ({}) };
+
+const servers = serverList();
+afterEach(servers.closeAll);
 
 describe('custom voices', () => {
   let voicesByLocale, locales, listCustomVoices, customVoiceItem, agentDbAgent, createAgent, updateAgentRoute, CustomVoice, functionHandler;
@@ -653,23 +657,24 @@ describe('custom voices', () => {
     const routes = app._router.stack.filter((l) => l.route).map((l) => l.route.path);
     expect(routes).toEqual(expect.arrayContaining(['/api/voices', '/api/voices/custom', '/api/voices/custom/:customVoiceId']));
     expect(routes.filter((r) => r.includes('custom-voices'))).toEqual([]);
+    const server = await servers.serve(app);
 
-    const listed = await request(app).get('/api/voices/custom');
+    const listed = await request(server).get('/api/voices/custom');
     expect(listed.status).toBe(200);
     expect(listed.body.voices.map((v) => v.id)).toEqual([voice.id]);
-    expect((await request(app).get(`/api/voices/custom/${voice.id}`)).body).toMatchObject({ id: voice.id, name: 'routed' });
+    expect((await request(server).get(`/api/voices/custom/${voice.id}`)).body).toMatchObject({ id: voice.id, name: 'routed' });
 
     // The request validator takes a description, and a null to clear it, but no other field.
-    const described = await request(app).patch(`/api/voices/custom/${voice.id}`).send({ description: 'British, UK' });
+    const described = await request(server).patch(`/api/voices/custom/${voice.id}`).send({ description: 'British, UK' });
     expect(described.status).toBe(200);
     expect(described.body.description).toBe('British, UK');
-    expect((await request(app).patch(`/api/voices/custom/${voice.id}`).send({ description: null })).status).toBe(200);
-    expect((await request(app).patch(`/api/voices/custom/${voice.id}`).send({ name: 'renamed' })).status).toBe(400);
+    expect((await request(server).patch(`/api/voices/custom/${voice.id}`).send({ description: null })).status).toBe(200);
+    expect((await request(server).patch(`/api/voices/custom/${voice.id}`).send({ name: 'renamed' })).status).toBe(400);
 
-    expect((await request(app).get('/api/custom-voices')).status).toBe(404);
-    expect((await request(app).get(`/api/custom-voices/${voice.id}`)).status).toBe(404);
-    expect((await request(app).patch(`/api/custom-voices/${voice.id}`).send({ withdrawn: true })).status).toBe(404);
-    expect((await request(app).delete(`/api/custom-voices/${voice.id}`)).status).toBe(404);
+    expect((await request(server).get('/api/custom-voices')).status).toBe(404);
+    expect((await request(server).get(`/api/custom-voices/${voice.id}`)).status).toBe(404);
+    expect((await request(server).patch(`/api/custom-voices/${voice.id}`).send({ withdrawn: true })).status).toBe(404);
+    expect((await request(server).delete(`/api/custom-voices/${voice.id}`)).status).toBe(404);
     expect((await CustomVoice.findByPk(voice.id)).status).toBe('ready');
   });
 
