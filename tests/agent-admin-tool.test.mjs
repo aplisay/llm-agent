@@ -164,5 +164,29 @@ describe('tools/agent-admin.js', () => {
       expect(res.stdout).toContain(`aat-exact-${stamp}`);
       expect(res.stdout).not.toContain(`aat-other-${stamp}`);
     }, 60000);
+
+    test('--orgId totals cost by billing time and counts the rows with no price', async () => {
+      const lea = await user('lea');
+      const row = (over) => UsageRecord.create({
+        organisationId: orgId, userId: lea.id, technology: 'tts', provider: 'aat-cost', detail: `aat-cost-${stamp}`, unit: 'characters',
+        quantity: 10, finalised: true, sessionId: randomUUID(), meterKey: randomUUID(), createdAt: at('2001-02-03T10:00:30Z'), ...over,
+      });
+      await row({ costStatus: 'matched', costMicros: 1_234_500, currency: 'gbp', billedAt: at('2001-02-03T10:00:00Z') });
+      // No organisation, but the user is in this one.
+      await row({ organisationId: null, costStatus: 'matched', costMicros: 1_000, currency: 'gbp', billedAt: at('2001-02-03T10:00:00Z') });
+      await row({ costStatus: 'no_line', billedAt: at('2001-02-03T10:00:00Z') });
+      await row({ finalised: false });
+      // Written in February, billed at a call start in January: not in February's cost.
+      await row({ costStatus: 'matched', costMicros: 9_000_000, currency: 'gbp', billedAt: at('2001-01-31T23:59:00Z') });
+
+      const res = await run('usage', '--orgId', orgId, ...period);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('Costs by billing time');
+      expect(res.stdout).toContain('Total cost: 1.2355 GBP');
+      expect(res.stdout).toMatch(/matched: 2\n/);
+      expect(res.stdout).toMatch(/no_line: 1\n/);
+      expect(res.stdout).toMatch(/not finalised: 1\n/);
+      await UsageRecord.destroy({ where: { organisationId: null, userId: lea.id } });
+    }, 60000);
   });
 });
