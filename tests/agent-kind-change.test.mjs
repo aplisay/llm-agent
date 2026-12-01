@@ -3,6 +3,7 @@ import {
 } from './setup/database-test-wrapper.js';
 import { randomUUID } from 'crypto';
 import { kindReferrers, assertKindChangeAllowed } from '../lib/agent-set-labels.js';
+import { listenerEndpoint } from '../lib/listener-endpoint.js';
 
 /**
  * An agent may not change type while another agent or a listener refers to it
@@ -83,8 +84,22 @@ describe('kindReferrers', () => {
     expect(message(listener({ endpoint: 'registration Office PBX' }))).toBe('the listener on agent "Holder" that answers registration Office PBX (listens on this agent)');
     expect(message(listener({ endpoint: null })))
       .toBe('a browser listener, or a listener whose number was released, on agent "Holder", made 2026-12-01 10:15 UTC (listens on this agent)');
+    expect(message(listener({ endpoint: 'a registration with no name' })))
+      .toBe('the listener on agent "Holder" that answers a registration with no name (listens on this agent)');
     expect(message({ agentId: 'a1', agentName: null, needs: 'interactive-audio', context: 'function to_t (transfer_agent)' }))
-      .toBe('agent a1 (function to_t (transfer_agent))');
+      .toBe('an agent with no name (function to_t (transfer_agent))');
+    expect(message(listener({ agentName: null, endpoint: '+442079460810' })))
+      .toBe('the listener on an agent with no name that answers +442079460810 (listens on this agent)');
+    expect(message(listener({ agentName: null, endpoint: null })))
+      .toBe('a browser listener, or a listener whose number was released, on an agent with no name, made 2026-12-01 10:15 UTC (listens on this agent)');
+  });
+
+  test('listenerEndpoint names a registration with no name by its id unless asked not to', () => {
+    const unnamed = { registration: { id: 'r1', name: null } };
+    expect(listenerEndpoint(unnamed)).toBe('registration r1');
+    expect(listenerEndpoint(unnamed, { withoutIds: true })).toBe('a registration with no name');
+    expect(listenerEndpoint({ registration: { id: 'r1', name: 'Office PBX' } }, { withoutIds: true })).toBe('registration Office PBX');
+    expect(listenerEndpoint({ number: { number: '442079460810' } }, { withoutIds: true })).toBe('+442079460810');
   });
 });
 
@@ -261,6 +276,11 @@ describe('a change of an agent\'s type while something refers to it', () => {
       name: 'Office PBX', handler: 'livekit', registrar: 'sip.example.com', username: `user-${randomUUID()}`, password: 'secret',
       organisationId: user.organisationId, instanceId: registered.id,
     });
+    const unnamed = await listener(holder.id, { 3: { agent: back.id } });
+    const unnamedRegistration = await PhoneRegistration.create({
+      handler: 'livekit', registrar: 'sip.example.com', username: `user-${randomUUID()}`, password: 'secret',
+      organisationId: user.organisationId, instanceId: unnamed.id,
+    });
     const bare = await listener(back.id, null);
 
     const res = await call(routes.putAgent, TO_TEXT, { agentId: back.id });
@@ -268,18 +288,21 @@ describe('a change of an agent\'s type while something refers to it', () => {
     expect(res.body).toEqual(refusal('Back', 'interactive-audio', 'text', [
       [numbered.id, `the listener on agent "Holder" that answers +${number} (bridgedTransferToAgent["1"])`],
       [registered.id, 'the listener on agent "Holder" that answers registration Office PBX (bridgedTransferToAgent["2"])'],
+      [unnamed.id, 'the listener on agent "Holder" that answers a registration with no name (bridgedTransferToAgent["3"])'],
       [bare.id, `${browser('Back', bare)} (listens on this agent)`],
     ].sort(([x], [y]) => x.localeCompare(y)).map(([, named]) => named)));
+    expect(res.body.message).not.toContain(unnamedRegistration.id);
     await unchanged(back);
   });
 
-  test('an agent with no name is named by its id', async () => {
+  test('an agent with no name is named as one, not by its id', async () => {
     const b = await voiceAgent('B');
     const nameless = await Agent.create({
       modelName: VOICE_MODEL, prompt: 'N', userId: user.id, organisationId: user.organisationId, functions: [target('transfer_agent', b.id, 'to_b')],
     }, { validate: false });
     const res = await call(routes.putAgent, TO_TEXT, { agentId: b.id });
-    expect(res.body).toEqual(refusal('B', 'interactive-audio', 'text', [`agent ${nameless.id} (function to_b (transfer_agent))`]));
+    expect(res.body).toEqual(refusal('B', 'interactive-audio', 'text', ['an agent with no name (function to_b (transfer_agent))']));
+    expect(res.body.message).not.toContain(nameless.id);
   });
 
   test('a change that keeps the type is taken while others refer to the agent', async () => {
