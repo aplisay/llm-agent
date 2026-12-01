@@ -13,16 +13,18 @@ export interface CallRecordsTeardownSteps {
   endTransfer(reason: string): Promise<void>;
   /** What must land before the call's record ends: side STT usage, the usage flush. */
   beforeEnd(): Promise<void>;
-  /** Ends the record of the call the caller is on. */
-  endCall(reason: string): Promise<unknown>;
+  /** Ends the record of the call the caller is on, dated from `endedAt` (a `performance.now()` reading). */
+  endCall(reason: string, endedAt: number): Promise<unknown>;
 }
 
 export interface CallRecordsTeardown {
   /**
    * Ends the call's records, once: a later call shares the first run and its
-   * reason. Never rejects.
+   * reason. Never rejects. `endedAt` is when the call ended, as a
+   * `performance.now()` reading; the default is now. The call's record is
+   * dated from it, so `beforeEnd` does not lengthen the billed call.
    */
-  end(reason: string): Promise<void>;
+  end(reason: string, endedAt?: number): Promise<void>;
   /**
    * For the job's shutdown callback. agents-js exits the job process as soon
    * as its shutdown callbacks return, and teardown started by a session close
@@ -43,7 +45,7 @@ export function createCallRecordsTeardown(steps: CallRecordsTeardownSteps): Call
   let ending: Promise<void> | null = null;
   const tracked = new Set<Promise<unknown>>();
 
-  const end = (reason: string): Promise<void> => {
+  const end = (reason: string, endedAt = performance.now()): Promise<void> => {
     ending ??= (async () => {
       // The consult leg and the call do not depend on each other, so neither
       // waits for the other: the call's end time stays the time it ended.
@@ -51,7 +53,7 @@ export function createCallRecordsTeardown(steps: CallRecordsTeardownSteps): Call
         steps.endTransfer(reason).catch(logged("transfer")),
         (async () => {
           await steps.beforeEnd().catch(logged("before end"));
-          await steps.endCall(reason).catch(logged("call"));
+          await steps.endCall(reason, endedAt).catch(logged("call"));
         })(),
       ]);
     })();

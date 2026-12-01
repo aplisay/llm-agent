@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
@@ -302,6 +303,9 @@ class CallSession:
     # Handle to the running bot ``PipelineTask`` (set in ``run_prepared``) so the
     # relay path and teardown can reach it.
     _task: Optional[Any] = None
+    # (task, time.monotonic()) of the first client disconnect that task saw:
+    # when the call really ended, before the pipeline stopped.
+    _client_gone: Optional[tuple] = None
     # Set on a WebRTC-origin parent while a blind relay leg is live, so teardown
     # can tear the relay leg + its Call record down with the parent.
     _relay_leg: Optional["_RelayLeg"] = None
@@ -933,6 +937,8 @@ class CallSession:
         @transport.event_handler("on_client_disconnected")
         async def _on_client_disconnected(*_args, **_kwargs) -> None:
             logger.info("client disconnected, cancelling pipeline task")
+            if self._client_gone is None or self._client_gone[0] is not task:
+                self._client_gone = (task, time.monotonic())
             try:
                 await task.cancel()
             except Exception as e:  # noqa: BLE001
@@ -1276,7 +1282,11 @@ class CallSession:
                     )
                 else:
                     # Normal completion when transport disconnects or pipeline ends.
-                    await self._end(DISCONNECT_REASONS["ORIGINAL_PARTICIPANT"])
+                    gone = self._client_gone
+                    await self._end(
+                        DISCONNECT_REASONS["ORIGINAL_PARTICIPANT"],
+                        ended_at=gone[1] if gone is not None and gone[0] is task else None,
+                    )
             finally:
                 start_failure = self._start_failure()
                 if kick_task and not kick_task.done():
@@ -3281,12 +3291,17 @@ class CallSession:
 
     # ---- Lifecycle ----
 
-    async def _end(self, reason: str) -> None:
+    async def _end(self, reason: str, ended_at: Optional[float] = None) -> None:
+        """``ended_at`` is a ``time.monotonic()`` reading of when the call
+        ended; the default is now. The record is dated from it, so the usage
+        flush below does not lengthen the call."""
+        if ended_at is None:
+            ended_at = time.monotonic()
         # Flush accumulated token/character usage to the ledger before ending
         # the call so it lands as the finalised session total (best-effort).
         await self._flush_usage(getattr(self, "_usage_observer", None), self.call)
         try:
-            await api_client.end_call(self.call, reason=reason)
+            await api_client.end_call(self.call, reason=reason, ended_at=ended_at)
         except Exception as e:  # noqa: BLE001
             logger.error(f"end_call failed: {e}")
 

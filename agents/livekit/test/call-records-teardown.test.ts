@@ -45,6 +45,38 @@ test("end() ends the consult and the call, and the call does not wait for the co
   assert.deepEqual(s.done, ["usage flushed", "call: Session closed", "transfer: Session closed"]);
 });
 
+test("the call's record is dated from when end() started, so beforeEnd is not billed", async () => {
+  const ended: Array<{ endedAt: number; calledAt: number }> = [];
+  const records = createCallRecordsTeardown({
+    endTransfer: async () => {},
+    // Like the side STT stop (a 300 ms grace) and the usage flush.
+    beforeEnd: async () => {
+      await sleep(60);
+    },
+    endCall: async (_reason, endedAt) => void ended.push({ endedAt, calledAt: performance.now() }),
+  });
+
+  const started = performance.now();
+  await records.end("Original participant disconnected");
+
+  const [{ endedAt, calledAt }] = ended;
+  assert.ok(endedAt >= started && endedAt < started + 20, `endedAt ${endedAt - started} ms after start`);
+  assert.ok(calledAt - endedAt >= 55, `endCall ran ${calledAt - endedAt} ms after the end`);
+});
+
+test("a given end time is passed on, and a later end() does not move it", async () => {
+  const ended: number[] = [];
+  const records = createCallRecordsTeardown({
+    endTransfer: async () => {},
+    beforeEnd: async () => {},
+    endCall: async (_reason, endedAt) => void ended.push(endedAt),
+  });
+
+  await Promise.all([records.end("Original participant disconnected", 1_234), records.end("Session closed", 5_678)]);
+
+  assert.deepEqual(ended, [1_234]);
+});
+
 test("settle() waits for tracked work, and a failing one does not reject it", async () => {
   const s = steps();
   const records = createCallRecordsTeardown(s.steps);

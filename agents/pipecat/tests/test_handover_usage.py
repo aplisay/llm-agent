@@ -130,7 +130,7 @@ def _stub(monkeypatch, *, failing_flush_for: Optional[str] = None) -> dict:
         events.append(f"usage:{call_id}")
         batches.append(records)
 
-    async def end_call(call, reason=None):  # noqa: ANN001
+    async def end_call(call, reason=None, ended_at=None):  # noqa: ANN001
         events.append(f"end:{call.id}")
 
     async def flush_invocation_logs(**_kwargs) -> None:

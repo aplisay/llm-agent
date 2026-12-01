@@ -272,6 +272,8 @@ export async function runAgentWorker({
 
     // Set up participant disconnect handlers BEFORE transfer to ensure they're ready
     const disconnectHandler = async (p: RemoteParticipant) => {
+      // Taken before the awaits below, which would otherwise lengthen the call.
+      const endedAt = performance.now();
       const bp = getBridgedParticipant();
       logger.info(
         {
@@ -310,7 +312,7 @@ export async function runAgentWorker({
             "error ending transfer activity during bridged participant disconnect",
           );
         }
-        await call.end(DISCONNECT_REASONS.BRIDGED_PARTICIPANT);
+        await call.end(DISCONNECT_REASONS.BRIDGED_PARTICIPANT, undefined, { endedAt });
         await deleteRoomWithRetry(room.name).catch((e) => {
           logger.error({ e }, "error deleting room");
         });
@@ -337,7 +339,7 @@ export async function runAgentWorker({
             "error ending transfer activity during original participant disconnect",
           );
         }
-        await call.end(DISCONNECT_REASONS.ORIGINAL_PARTICIPANT);
+        await call.end(DISCONNECT_REASONS.ORIGINAL_PARTICIPANT, undefined, { endedAt });
         await deleteRoomWithRetry(room.name).catch((e) => {
           logger.error({ e }, "error deleting room");
         });
@@ -604,7 +606,7 @@ export async function runAgentWorker({
       // before ending the call so it lands as the finalised session total.
       await flushUsage(true);
     },
-    endCall: (reason) => getActiveCall().end(reason),
+    endCall: (reason, endedAt) => getActiveCall().end(reason, undefined, { endedAt }),
   });
 
   // A later fallback attempt's finaliser replaces this one (job-finaliser.ts).
@@ -876,6 +878,8 @@ export async function runAgentWorker({
   const cleanupAndClose = async (
     reason: string,
     logEndCall: boolean = false,
+    // When the call ended (performance.now()), if known before teardown began.
+    endedAt?: number,
   ) => {
     if (attemptAbandoned) {
       logger.debug({ reason }, "cleanupAndClose: attempt abandoned for the fallback chain, skipping");
@@ -953,7 +957,7 @@ export async function runAgentWorker({
         sendMessage({ user: digitsToSend });
       }
 
-      await callRecords.end(reason);
+      await callRecords.end(reason, endedAt);
       exitStatus.callEnded = true;
       logger.debug("cleanup and close: call ended, deleting room");
       await deleteRoomWithRetry(room.name).catch((e) => {
@@ -2489,6 +2493,7 @@ export async function runAgentWorker({
       RoomEvent.ParticipantDisconnected,
       async (p: RemoteParticipant) => {
         if (attemptAbandoned) return;
+        const disconnectedAt = performance.now();
         const bp = getBridgedParticipant();
         // Logged at info so disconnect decisions are always visible — debug
         // was previously hiding silent-drop bugs in production.
@@ -2555,7 +2560,7 @@ export async function runAgentWorker({
               modelRef(null);
               session = null;
             }
-            await cleanupAndClose(DISCONNECT_REASONS.BRIDGED_PARTICIPANT);
+            await cleanupAndClose(DISCONNECT_REASONS.BRIDGED_PARTICIPANT, false, disconnectedAt);
             logger.debug("cleanup and close done");
 
             setBridgedParticipant(null as unknown as SipParticipant);
@@ -2587,6 +2592,7 @@ export async function runAgentWorker({
           await cleanupAndClose(
             DISCONNECT_REASONS.ORIGINAL_PARTICIPANT,
             true,
+            disconnectedAt,
           );
         } else {
           // Neither bridged nor original participant matched. This was a silent
@@ -2630,6 +2636,8 @@ export async function runAgentWorker({
             );
             await cleanupAndClose(
               "Unmatched participant disconnect, room empty",
+              false,
+              disconnectedAt,
             );
           }
         }

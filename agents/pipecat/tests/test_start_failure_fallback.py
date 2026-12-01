@@ -329,7 +329,7 @@ def _stub_run(
             await task.queue_frames([EndFrame()])
         return task, None
 
-    async def end_call(call, reason=None):  # noqa: ANN001
+    async def end_call(call, reason=None, ended_at=None):  # noqa: ANN001
         seen["ended"].append(reason)
 
     async def flush(call_id=None, user_id=None, org_id=None, subsystem=None):  # noqa: ANN001
