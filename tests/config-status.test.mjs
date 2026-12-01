@@ -3,6 +3,7 @@
 import express from 'express';
 import request from 'supertest';
 import { setupRealDatabase, teardownRealDatabase } from './setup/database-test-wrapper.js';
+import { serveLocal, closeServer } from './lib/local-server.js';
 import { clearPlaceholders, clearedPlaceholders } from '../lib/env-placeholders.js';
 import { RUNTIMES, configStatus, formatStatus } from '../lib/config-status.js';
 
@@ -32,7 +33,7 @@ describe('clearPlaceholders', () => {
 });
 
 describe('configuration status', () => {
-  let app;
+  let server;
 
   beforeAll(async () => {
     // CI enables better-auth, whose start-up import lands between tests and fails the suite.
@@ -40,14 +41,16 @@ describe('configuration status', () => {
     await setupRealDatabase();
     const { default: initAuth } = await import('../middleware/auth.js');
     const { default: healthPath } = await import('../api/paths/health.js');
-    app = express();
+    const app = express();
     app.use((req, res, next) => { req.log = log; next(); });
     initAuth(app, log);
     app.get('/api/health', healthPath().GET);
     app.get('/api/models', (req, res) => res.json({}));
+    server = await serveLocal(app);
   });
 
   afterAll(async () => {
+    await closeServer(server);
     await teardownRealDatabase();
   });
 
@@ -87,11 +90,11 @@ describe('configuration status', () => {
   });
 
   test('GET /api/health answers without a key; other routes still need one', async () => {
-    const health = await request(app).get('/api/health');
+    const health = await request(server).get('/api/health');
     expect(health.status).toBe(200);
     expect(health.body).toMatchObject({ status: 'ok', database: { ok: true } });
     expect(health.body.runtimes.map((r) => r.name)).toEqual(RUNTIMES.map((r) => r.name));
-    const models = await request(app).get('/api/models');
+    const models = await request(server).get('/api/models');
     expect(models.status).toBe(401);
   });
 
@@ -99,7 +102,7 @@ describe('configuration status', () => {
     const values = Object.entries(process.env)
       .filter(([name, value]) => /KEY|SECRET|TOKEN|PASSWORD/.test(name) && value && value.length >= 6)
       .map(([, value]) => value);
-    const body = JSON.stringify((await request(app).get('/api/health')).body);
+    const body = JSON.stringify((await request(server).get('/api/health')).body);
     for (const value of values) expect(body.includes(value)).toBe(false);
   });
 });

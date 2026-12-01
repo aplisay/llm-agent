@@ -9,6 +9,7 @@ import request from 'supertest';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
 import { testDbConnection, bootstrapDatabase, workerDatabase } from './setup/test-db-config.js';
 import { setupRealDatabase, teardownRealDatabase } from './setup/database-test-wrapper.js';
+import { serveLocal, closeServer } from './lib/local-server.js';
 
 const database = `${workerDatabase()}_firebase_move`;
 const GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';
@@ -35,7 +36,7 @@ jest.unstable_mockModule('@aplisay/email', () => ({
 const log = { info() {}, warn() {}, error() {}, debug() {}, child() { return this; } };
 
 let auth, sequelize, User, Organisation, AuthKey, Agent;
-let app, privateKey, publicJwk;
+let server, privateKey, publicJwk;
 const realFetch = globalThis.fetch;
 
 async function googleIdToken({ sub, email, emailVerified = true, name = 'Test User' }) {
@@ -75,7 +76,7 @@ const countAccounts = async (userId) =>
   (await sequelize.query('SELECT count(*)::int AS n FROM account WHERE "userId" = :userId', { replacements: { userId } }))[0][0].n;
 
 async function whoAmI(token) {
-  return request(app).get('/api/whoami').set('Authorization', `Bearer ${token}`);
+  return request(server).get('/api/whoami').set('Authorization', `Bearer ${token}`);
 }
 
 async function waitForEmail(to, timeoutMs = 2000) {
@@ -120,18 +121,20 @@ beforeAll(async () => {
   await runAuthMigrate(log);
 
   const { default: initAuth } = await import('../middleware/auth.js');
-  app = express();
+  const app = express();
   app.use((req, res, next) => { req.log = log; next(); });
   initAuth(app, log);
   app.get('/api/whoami', (req, res) => {
     const u = res.locals.user;
     res.json({ id: u.id, organisationId: u.organisationId, role: u.role, status: u.status });
   });
+  server = await serveLocal(app);
 
   await Organisation.create({ id: 'org-move', name: 'Move Ltd', status: 'active' });
 }, 120000);
 
 afterAll(async () => {
+  await closeServer(server);
   globalThis.fetch = realFetch;
   await teardownRealDatabase();
   await adminQuery(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);

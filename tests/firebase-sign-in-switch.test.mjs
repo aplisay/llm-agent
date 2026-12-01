@@ -7,6 +7,7 @@ import request from 'supertest';
 import {
   setupRealDatabase, teardownRealDatabase, Organisation, User, AuthKey,
 } from './setup/database-test-wrapper.js';
+import { serveLocal, closeServer } from './lib/local-server.js';
 
 const verifyIdToken = jest.fn();
 jest.unstable_mockModule('firebase-admin/app', () => ({
@@ -21,7 +22,7 @@ const log = { info() {}, warn() {}, error() {}, debug() {}, child() { return thi
 const stamp = `${Date.now()}`.slice(-6);
 const ids = { org: `fss-org-${stamp}`, keyUser: `fss-key-${stamp}`, fbUser: `fss-fb-${stamp}` };
 const KEY = `fss-key-${stamp}-0123456789abcdefghijklmnop`;
-let app;
+let server;
 let saved;
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -29,7 +30,7 @@ const fakeJwt = (payload) => `${b64({ alg: 'RS256', kid: 'k' })}.${b64(payload)}
 const firebaseToken = fakeJwt({ iss: 'https://securetoken.google.com/test-project', aud: 'test-project', user_id: ids.fbUser });
 const otherJwt = fakeJwt({ iss: 'https://accounts.google.com', sub: '1' });
 
-const get = (token) => request(app).get('/api/whoami').set('Authorization', `Bearer ${token}`);
+const get = (token) => request(server).get('/api/whoami').set('Authorization', `Bearer ${token}`);
 
 beforeAll(async () => {
   saved = process.env.FIREBASE_SIGN_IN;
@@ -41,13 +42,15 @@ beforeAll(async () => {
   await AuthKey.create({ key: KEY, userId: ids.keyUser });
 
   const { default: initAuth } = await import('../middleware/auth.js');
-  app = express();
+  const app = express();
   app.use((req, res, next) => { req.log = log; next(); });
   initAuth(app, log);
   app.get('/api/whoami', (req, res) => res.json({ id: res.locals.user.id }));
+  server = await serveLocal(app);
 }, 120000);
 
 afterAll(async () => {
+  await closeServer(server);
   if (saved === undefined) delete process.env.FIREBASE_SIGN_IN;
   else process.env.FIREBASE_SIGN_IN = saved;
   await AuthKey.destroy({ where: { key: KEY } });
