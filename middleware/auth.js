@@ -91,6 +91,13 @@ function gateAccount(res) {
   return true;
 }
 
+async function loadOrganisation(user) {
+  if (!user.organisationId || user.Organisation) return;
+  user.Organisation = await Organisation.findByPk(user.organisationId, {
+    attributes: presentAttributes(Organisation, ORGANISATION_RBAC_ATTRIBUTES),
+  });
+}
+
 // Resolve and memoise a principal's RBAC state once per request (R1/R2):
 //   user._effectivePermissions = org baseline ∪ user grants  (lib/auth/permissions.js)
 //   user._allowedModels        = unioned model-prefix allow-list, null = unrestricted
@@ -107,15 +114,16 @@ async function attachRbac(user) {
   if (bootstrap && !keyRestriction) {
     user._effectivePermissions = statementsFor('superAdmin');
     user._allowedModels = null;
+    // GET /api/me reports the organisation from this row. These permissions
+    // do not depend on it, so a failed read must not stop the request.
+    await loadOrganisation(user).catch(() => {});
     return user;
   }
   // Also for a restricted bootstrap key: without organisation:readAll, gateAccount
   // checks the owner's organisation, and fails closed when it is not loaded.
   if (user.organisationId && !user.Organisation) {
     try {
-      user.Organisation = await Organisation.findByPk(user.organisationId, {
-        attributes: presentAttributes(Organisation, ORGANISATION_RBAC_ATTRIBUTES),
-      });
+      await loadOrganisation(user);
     } catch (e) {
       // FAIL CLOSED: never proceed with user-only perms (which would silently drop
       // org-level allowedModels / permission restrictions). Reject the request.

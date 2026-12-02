@@ -3,6 +3,7 @@
  * super-admin (ADMIN_USER_IDS) too. Through the real auth middleware, real
  * keys and real routes, against the test database.
  */
+import { jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import express from 'express';
@@ -126,6 +127,29 @@ describe('a restricted key of a bootstrap super-admin', () => {
     const body = await me(keys.bootFull);
     expect(body.permissions).toEqual(statementsFor('superAdmin'));
     expect(body).toMatchObject({ isAdmin: true, isSuperAdmin: true, allowedModels: null });
+  });
+
+  test('GET /me names the organisation of a bootstrap super-admin, with its capabilities', async () => {
+    const body = await me(keys.bootInOrgFull);
+    expect(body.organisationName).toBe(`Key restriction home ${stamp}`);
+    expect(body.organisation).toMatchObject({ id: orgs.home, capabilities: ['phoneSystem'] });
+    expect(body.permissions).toEqual(statementsFor('superAdmin'));
+    expect(await me(keys.bootFull)).toMatchObject({ organisationName: null, organisation: null });
+  });
+
+  test('a failed read of the organisation does not stop an unrestricted key of a bootstrap super-admin', async () => {
+    // A new key, so the middleware resolves it during this test.
+    const key = `kr-${randomUUID()}`;
+    await AuthKey.create({ key, userId: ids.bootInOrg, roleRestriction: null, expires: new Date('2099-01-01T00:00:00Z') });
+    const read = jest.spyOn(Organisation, 'findByPk').mockRejectedValue(new Error('no database'));
+    try {
+      const body = await me(key);
+      expect(read).toHaveBeenCalledWith(orgs.home, expect.anything());
+      expect(body.permissions).toEqual(statementsFor('superAdmin'));
+      expect(body).toMatchObject({ organisationId: orgs.home, organisation: null });
+    } finally {
+      read.mockRestore();
+    }
   });
 
   test('a key restricted to phone and directory reads none of the admin routes', async () => {
