@@ -59,6 +59,7 @@ PostgreSQL connection. The API server and the Jambonz worker connect directly.
 | `POSTGRES_POOL_ACQUIRE_MS` | API | `60000` | How long a query waits for a free connection. |
 | `POSTGRES_POOL_IDLE_MS` | API | `10000` | How long an idle connection stays open. |
 | `DB_FORCE_SYNC` | API | `false` | Forces a full schema sync at start. Development mode and an empty database sync without it. Read docs/running.md before you set it in production. |
+| `DB_SKIP_SCHEMA_WORK` | API | `false` | Set to true for a process whose database user may not change the schema, such as the provisioning service with a user of its own. It does no schema work at start: the API server or tools/agent-admin.js upgrade-db must have done it. Leave it unset on the API server. DB_FORCE_SYNC=true wins over it. |
 
 ## Model providers
 

@@ -5,9 +5,13 @@
  *
  * The suite's own database user owns the tables and makes the fixtures. Then
  * every connection the pool hands out is switched to a user that holds only
- * the list, so each query the handler runs is checked against it.
+ * the list, so each query the handler runs is checked against it. The start
+ * is checked in a second process that signs in as that user.
  */
-import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { setupRealDatabase, teardownRealDatabase, Organisation } from './setup/database-test-wrapper.js';
 import { testDbConnection, testDbTag, workerDatabase } from './setup/test-db-config.js';
@@ -20,6 +24,8 @@ const UA = (model) => `Mozilla/4.0 (compatible; snom${model}-SIP 10.1.184.14 201
 
 describe("the database rights of the provisioning service's own user", () => {
   const role = `prov_rights_${testDbTag}_${process.env.JEST_WORKER_ID || '1'}`;
+  const password = randomBytes(16).toString('hex');
+  const starter = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'provisioning-start.mjs');
   const stamp = String(Date.now()).slice(-6);
   const mac = (n) => `000413${stamp.slice(-4)}${String(n).padStart(2, '0')}`;
   const organisationId = randomUUID();
@@ -66,6 +72,17 @@ describe("the database rights of the provisioning service's own user", () => {
   // An identity with no line has an empty hash.
   const hashesIn = (xml) => xml.match(/<user_hash idx="\d+" perm="R">[0-9a-f]{32}</g);
   const refused = (statement) => expect(sequelize.query(statement)).rejects.toThrow(/permission denied|must be owner/);
+  // A second process that signs in as the user and does what the service does with the database at start.
+  const start = (settings) => new Promise((resolve, reject) => {
+    const env = { ...process.env, NODE_ENV: 'test', LOGLEVEL: 'warn', POSTGRES_USER: role, POSTGRES_PASSWORD: password };
+    delete env.DB_FORCE_SYNC;
+    const child = spawn(process.execPath, [starter], { env: { ...env, ...settings }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (data) => { out += data; });
+    child.stderr.on('data', (data) => { out += data; });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, out }));
+  });
 
   beforeAll(async () => {
     savedEnv = { ...process.env };
@@ -101,7 +118,7 @@ describe("the database rights of the provisioning service's own user", () => {
     token = /\/snom\/([a-z2-7]{26})\//.exec((await provisionPhone(ctx, phone.id)).provisioning.url)[1];
 
     await dropRole();
-    await admin.query(`CREATE ROLE ${quoteIdent(role)} LOGIN`);
+    await admin.query(`CREATE ROLE ${quoteIdent(role)} LOGIN PASSWORD '${password}'`);
     await applyRights(admin, { role });
     runAs(`SET ROLE ${quoteIdent(role)}`);
   }, 120000);
@@ -201,6 +218,24 @@ describe("the database rights of the provisioning service's own user", () => {
   ])('refused: %s', async (statement) => {
     await refused(statement);
   });
+
+  test('with DB_SKIP_SCHEMA_WORK the service starts on the database as that user', async () => {
+    const { code, out } = await start({ DB_SKIP_SCHEMA_WORK: 'true' });
+    expect(out).not.toMatch(/permission denied|must be owner|is not applied/);
+    expect(code).toBe(0);
+    const said = JSON.parse(out.split('\n').find((line) => line.startsWith('{"user"')));
+    expect(said).toEqual({ user: role, ready: true, purged: expect.any(Number) });
+  }, 60000);
+
+  // The start's schema work is not for this user. DB_FORCE_SYNC asks for that work, and wins.
+  test.each([
+    [{}],
+    [{ DB_SKIP_SCHEMA_WORK: 'true', DB_FORCE_SYNC: 'true' }],
+  ])('the start is refused with %j', async (settings) => {
+    const { code, out } = await start(settings);
+    expect(code).not.toBe(0);
+    expect(out).toMatch(/permission denied/);
+  }, 60000);
 
   test('the check names a right too many and a right too few, and applying again puts both right', async () => {
     await admin.query(`GRANT SELECT ON agents TO ${quoteIdent(role)}`);
