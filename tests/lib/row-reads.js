@@ -77,7 +77,7 @@ export function codeOnly(source) {
 export function usesOf(body, self) {
   const code = codeOnly(body);
   const found = { members: [], calls: [], handedTo: [], other: [] };
-  const name = self.replace(/\$/g, '\\$');
+  const name = self.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const match of code.matchAll(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, 'g'))) {
     const at = match.index;
     const before = code.slice(0, at);
