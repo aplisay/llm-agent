@@ -43,7 +43,8 @@ sign-up answers 500.
 On a public host, set `BETTER_AUTH_URL` to the public address of the API, and
 `BETTER_AUTH_TRUSTED_ORIGINS` and `WAITLIST_CALLBACK_URL` to the address
 people open the front end at. Sign-in is refused from any other browser
-origin.
+origin. With the `edge` profile all three are `https://<APLISAY_DOMAIN>`:
+it serves the API and the web app on one address.
 
 ## How a person gets an account
 

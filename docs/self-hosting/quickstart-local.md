@@ -102,7 +102,8 @@ set both to this host's address.
 - `docker compose --profile sip-livekit up` adds LiveKit SIP and Redis for phone
   calls. It needs a public IP; see the comments in `compose.yaml`.
 - `docker compose --profile edge up` adds Caddy for TLS on a public host. Set
-  `APLISAY_DOMAIN`, `LIVEKIT_DOMAIN` and `LIVEKIT_PUBLIC_URL` first.
+  `APLISAY_DOMAIN`, `LIVEKIT_DOMAIN` and `LIVEKIT_PUBLIC_URL` first. The API
+  and the web app are then both at `https://<APLISAY_DOMAIN>`.
 
 The Pipecat worker and its SIP gateway are not in `compose.yaml` yet.
 [telephony-routes.md](telephony-routes.md) describes each route to the phone

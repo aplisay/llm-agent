@@ -29,17 +29,20 @@ like payment credentials.
 
 ## Network
 
-- [ ] The API is served over HTTPS. The `edge` profile in `compose.yaml` runs
-      Caddy for this: set `APLISAY_DOMAIN`, `LIVEKIT_DOMAIN` and
-      `LIVEKIT_PUBLIC_URL=wss://<LIVEKIT_DOMAIN>`.
+- [ ] The API and the web app are served over HTTPS. The `edge` profile in
+      `compose.yaml` runs Caddy for this: set `APLISAY_DOMAIN`,
+      `LIVEKIT_DOMAIN` and `LIVEKIT_PUBLIC_URL=wss://<LIVEKIT_DOMAIN>`. The
+      web app and the API then share `https://<APLISAY_DOMAIN>`.
 - [ ] Only the ports you need are open: 80 and 443 for the edge, 7881/tcp and
       7882/udp for LiveKit media, and the SIP and RTP ports if you take phone
       calls.
 - [ ] PostgreSQL is not published. The compose stack does not publish it.
 - [ ] The web app on port 8080 is not published directly. It speaks plain
-      HTTP. The `edge` profile does not expose it: put your own TLS proxy in
-      front of it. If the server has user accounts, see
-      [user-accounts.md](user-accounts.md) for the origins to set.
+      HTTP. Leave `APLISAY_BIND` at its default and let the edge serve it. If
+      the server has user accounts, see [user-accounts.md](user-accounts.md)
+      for the origins to set.
+- [ ] If the web app must not be public, run `docker compose stop frontend`.
+      The edge then answers 502 for every path that is not the API's.
 - [ ] The `test-page` profile is not running. It is for development only.
 - [ ] Port 4000 is not published directly. Leave `APLISAY_BIND` at its default
       when the edge fronts the API.
