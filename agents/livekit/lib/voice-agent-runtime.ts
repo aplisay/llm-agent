@@ -790,8 +790,8 @@ export async function runAgentWorker({
    * running instance (reporting its usage), then start one if the agent asks
    * for it. Final transcripts are logged as `user-aux` through the same
    * sendMessage path as the primary `user` entries (so they follow the active
-   * call record and the streamLog/batch convention), and are suppressed while
-   * a consultation has the caller on hold, exactly like the primary transcript.
+   * call record and the streamLog/batch convention), and go through the same
+   * transfer gate as the primary transcript.
    */
   const armAuxSttFor = (agentDef: Agent): void => {
     void disposeAuxStt();
@@ -1799,14 +1799,18 @@ export async function runAgentWorker({
       metadata,
       onHangup,
       // A transfer commits the call elsewhere, so a later failure is not a start failure.
-      onTransfer: (params) => {
+      onTransfer: async (params) => {
         startup.close();
-        transferTranscriptGate.noteTransferRequested();
-        return onTransfer({
-          ...params,
-          voiceAgent: { agent: activeAgentDef, modelName: activeModelName },
-          teardownStarted: () => isCleaningUp,
-        });
+        const transferCallEnded = transferTranscriptGate.noteTransferRequested(params.args?.operation);
+        try {
+          return await onTransfer({
+            ...params,
+            voiceAgent: { agent: activeAgentDef, modelName: activeModelName },
+            teardownStarted: () => isCleaningUp,
+          });
+        } finally {
+          transferCallEnded();
+        }
       },
       getTransferState,
       onAgentTransfer,
