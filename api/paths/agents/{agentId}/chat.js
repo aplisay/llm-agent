@@ -66,7 +66,7 @@ const agentChat = async (req, res) => {
     // it the builder root-causes prompt/function bugs blind), and/or a
     // caller-formatted context block (e.g. website-knowledge state) appended
     // verbatim to the opening turn.
-    const { set, testResult, subjectAgent, knowledge, model, headless, history, resumedFrom } = req.body || {};
+    const { set, testResult, subjectAgent, knowledge, model, headless, history, resumedFrom, firstMessage } = req.body || {};
     // Optional per-SESSION model override (e.g. a user's builder-model
     // preference). Two gates: the id must be a loadable `text:` catalogue
     // model, and the caller must be allowed to use it. The override is set
@@ -89,11 +89,14 @@ const agentChat = async (req, res) => {
     // the websocket upgrade for `/chat/<id>` claims it and builds the
     // conversation there (lib/text-chat.js), so this request and the socket
     // need not land on the same process.
-    const { id } = await openChatSession({ agent, set, testResult, subjectAgent, knowledge, history, resumedFrom, headless, logger: req.log });
+    const opened = await openChatSession({ agent, set, testResult, subjectAgent, knowledge, history, resumedFrom, headless, firstMessage, logger: req.log });
+    const { id } = opened;
+    const tookFirstMessage = opened.firstMessage === true;
     log.info(
-      { agentId, sessionId: id, edit: !!set, diagnose: !!testResult, subjectAgent: !!subjectAgent, knowledge: !!knowledge, headless: !!headless, model: model || undefined, resume: Array.isArray(history) ? history.length : undefined, resumedFrom: resumedFrom || undefined },
+      { agentId, sessionId: id, edit: !!set, diagnose: !!testResult, subjectAgent: !!subjectAgent, knowledge: !!knowledge, headless: !!headless, model: model || undefined, resume: Array.isArray(history) ? history.length : undefined, resumedFrom: resumedFrom || undefined, firstMessage: tookFirstMessage },
       'agent chat session started');
-    res.send({ id, socket: `/chat/${id}` });
+    // Clients test for the key itself, so it is left out rather than sent false.
+    res.send(tookFirstMessage ? { id, socket: `/chat/${id}`, firstMessage: true } : { id, socket: `/chat/${id}` });
   }
   catch (err) {
     req.log.error(err, 'starting agent chat');
@@ -151,6 +154,16 @@ agentChat.apiDoc = {
               },
             },
             resumedFrom: { type: 'string', nullable: true, description: 'The prior chat session id `history` came from — recorded on the persisted session for lineage (ignored unless it is a UUID).' },
+            firstMessage: {
+              type: 'string',
+              nullable: true,
+              description: 'The user\'s first message, for an edit session. The opening turn answers it instead of '
+                + 'greeting, and it is recorded and echoed (`user_echo`) as the first user turn, so do not also send it '
+                + 'as a `user` frame. Taken only with a `set` that has members, no `testResult`, no `history` and '
+                + '`headless` not true, and only when it has some non-whitespace text and is at most 32,000 characters. '
+                + 'Otherwise it is ignored and the session opens as it would without it. The response says whether it '
+                + 'was taken.',
+            },
           },
         },
       },
@@ -166,6 +179,11 @@ agentChat.apiDoc = {
             properties: {
               id: { type: 'string', format: 'uuid', description: 'Chat session id' },
               socket: { type: 'string', description: 'Websocket path to open for the chat, e.g. /chat/<id>' },
+              firstMessage: {
+                type: 'boolean',
+                enum: [true],
+                description: 'Present, and true, only when the session took the request\'s `firstMessage`. Absent otherwise.',
+              },
             },
           },
         },

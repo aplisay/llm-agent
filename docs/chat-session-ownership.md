@@ -14,8 +14,8 @@ at a time, and the row says which one (`owner`, a process id from
 `lib/process-id.js`: pod name or hostname, pid, and a random boot suffix).
 
 - `POST /agents/{agentId}/chat` writes the row with `owner = NULL` and the
-  seed (the set to edit, a test result, a knowledge block, a resume history)
-  in `state.seed`. Nothing is built at this point.
+  seed (the set to edit, a test result, a knowledge block, a resume history,
+  the user's first message) in `state.seed`. Nothing is built at this point.
 - The process that receives the websocket upgrade claims the row (a
   conditional `UPDATE ... WHERE owner IS NULL`), builds the driver there and
   runs the conversation.
