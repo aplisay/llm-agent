@@ -1,0 +1,137 @@
+# PRODUCTION deploy target for the desk phone provisioning service.
+#
+# The names of the deployment are not in this file. They come from
+# settings.env beside it: the namespace, the host name, the certificate
+# issuer and the image build. settings.env.example lists them. Until
+# settings.env holds every one, this target does not render, so nothing can
+# be applied with a name missing:
+#
+#     ./deploy/k8s/provisioning/do-production/render.sh | kubectl --context=<cluster> apply -f -
+#
+# render.sh also refuses a name that is empty or not well formed, which
+# kubectl alone does not. Do the steps in ../README.md ("Production") first.
+#
+# What differs from do-staging:
+#   - The image is named by digest, so the pod runs one fixed build. Staging
+#     follows a moving tag.
+#   - The settings Secret holds a database user of the service's own
+#     (../publish-settings.sh --db-user-file).
+#
+# Like do-staging, it puts a DigitalOcean network load balancer in front,
+# which passes TCP 443 through and keeps the phone's source address. On
+# another cloud the Service patch below must change.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../base
+  - certificate.yaml
+
+configMapGenerator:
+  # The names of this deployment. The replacements below read it. It is not
+  # applied to the cluster.
+  - name: provisioning-target
+    envs:
+      - settings.env
+    options:
+      disableNameSuffixHash: true
+      annotations:
+        config.kubernetes.io/local-config: "true"
+  - name: provisioning-config
+    behavior: merge
+    literals:
+      # The API server must have the same value, or the address it gives a
+      # phone is not the one this service answers at.
+      - PROV_PUBLIC_URL=https://set-from-settings
+
+# The build is the digest in settings.env. A tag cannot be given: what
+# follows the @ must be a digest, or the image is not pulled.
+images:
+  - name: europe-west1-docker.pkg.dev/llm-voice/containers/llm-agent/llm-agent
+    digest: set-from-settings
+
+replacements:
+  - source: { kind: ConfigMap, name: provisioning-target, fieldPath: data.NAMESPACE }
+    targets:
+      - select: { kind: Deployment }
+        fieldPaths: [metadata.namespace]
+        options: { create: true }
+      - select: { kind: Service }
+        fieldPaths: [metadata.namespace]
+        options: { create: true }
+      - select: { kind: NetworkPolicy }
+        fieldPaths: [metadata.namespace]
+        options: { create: true }
+      - select: { kind: Certificate }
+        fieldPaths: [metadata.namespace]
+        options: { create: true }
+      - select: { kind: ConfigMap }
+        reject:
+          - name: provisioning-target
+        fieldPaths: [metadata.namespace]
+        options: { create: true }
+  - source: { kind: ConfigMap, name: provisioning-target, fieldPath: data.HOST }
+    targets:
+      - select: { kind: Certificate, name: provisioning-tls }
+        fieldPaths: [spec.commonName, spec.dnsNames.0]
+      - select: { kind: ConfigMap, name: provisioning-config }
+        fieldPaths: [data.PROV_PUBLIC_URL]
+        # The part after https://
+        options: { delimiter: "/", index: 2 }
+  - source: { kind: ConfigMap, name: provisioning-target, fieldPath: data.ISSUER_NAME }
+    targets:
+      - select: { kind: Certificate, name: provisioning-tls }
+        fieldPaths: [spec.issuerRef.name]
+  - source: { kind: ConfigMap, name: provisioning-target, fieldPath: data.ISSUER_KIND }
+    targets:
+      - select: { kind: Certificate, name: provisioning-tls }
+        fieldPaths: [spec.issuerRef.kind]
+  - source: { kind: ConfigMap, name: provisioning-target, fieldPath: data.IMAGE_DIGEST }
+    targets:
+      - select: { kind: Deployment, name: provisioning }
+        fieldPaths:
+          - spec.template.spec.containers.[name=provisioning].image
+        # The part after the @
+        options: { delimiter: "@", index: 1 }
+
+patches:
+  - target:
+      version: v1
+      kind: Service
+      name: provisioning
+    patch: |
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: provisioning
+        annotations:
+          # A fixed name keeps the same balancer, and so the same address,
+          # for as long as this Service exists. Deleting the Service deletes
+          # the balancer, and a new one gets a new address.
+          service.beta.kubernetes.io/do-loadbalancer-name: "prov-production"
+          # The network type passes TCP through and keeps the phone's source
+          # address, which the refusal limit and the fetch log use. The
+          # other type hides it behind the balancer's own address.
+          service.beta.kubernetes.io/do-loadbalancer-type: "REGIONAL_NETWORK"
+          service.beta.kubernetes.io/do-loadbalancer-enable-proxy-protocol: "false"
+      spec:
+        type: LoadBalancer
+        # Local keeps the source address, and sends traffic only to a node
+        # with a ready pod.
+        externalTrafficPolicy: Local
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: provisioning
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: provisioning
+      spec:
+        template:
+          spec:
+            # The registry is private. The namespace must hold the pull Secret.
+            imagePullSecrets:
+              - name: aplisay-ar-pull
