@@ -141,6 +141,7 @@ When the attended-REFER path is taken, the platform sends the original caller a 
 - The transfer continues asynchronously in the background
 - The main agent can check transfer status using the `transfer_status` function
 - A separate call record is created for the consultation leg, including its transcript
+- On LiveKit, the caller stays with the main agent during the consultation. What the caller and the main agent say to each other is logged on the original call as usual, and is part of the conversation history passed on at a later agent handover.
 - If the transfer is accepted, the two parties are connected via either a bridge or an attended SIP REFER, depending on the call's origin and any `forceRefer` / `forceBridged` overrides.
 
 ## Building Agents with Transfers
