@@ -16,6 +16,7 @@
 #     follows a moving tag.
 #   - The settings Secret holds a database user of the service's own
 #     (../publish-settings.sh --db-user-file).
+#   - The service does no schema work at start. That user may not.
 #
 # Like do-staging, it puts a DigitalOcean network load balancer in front,
 # which passes TCP 443 through and keeps the phone's source address. On
@@ -43,6 +44,9 @@ configMapGenerator:
       # The API server must have the same value, or the address it gives a
       # phone is not the one this service answers at.
       - PROV_PUBLIC_URL=https://set-from-settings
+      # The service's own database user may not change the schema. Without
+      # this the process tries the start-up schema work and exits.
+      - DB_SKIP_SCHEMA_WORK=true
 
 # The build is the digest in settings.env. A tag cannot be given: what
 # follows the @ must be a digest, or the image is not pulled.

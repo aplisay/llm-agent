@@ -236,7 +236,9 @@ which hold the bundle of the whole file.
 The API server's image runs the service as it is: the manifests only change
 the command to `node provisioning.mjs`. Run the build the environment's API
 server runs. At start the service does the same start-up database work as
-the API server, so a newer build would do a newer build's work first.
+the API server, so a newer build would do a newer build's work first. In
+production it does none of that work ("Starting as this user"), and a newer
+build would exit if its schema step is not in place.
 
 On staging that is `llm-agent-staging:staging`, which the staging build
 pushes. The pull policy is `Always`, so the pod takes the newest build each
@@ -437,21 +439,26 @@ Do steps 2 and 3 again after a release that changes the list, before the
 pod runs that release. Do step 3 after each database upgrade: it also names
 a table or column of the list that the database does not have yet.
 
-### What stops the service from using it today
+### Starting as this user
 
-**The service does not start as this user yet.** At start it does the same
-database work as the API server: it makes and alters tables, and rewrites
-rows of tables it does not otherwise use. This user may do none of that, so
-the process exits. Two things in the service must change first:
+A process with this user must run with `DB_SKIP_SCHEMA_WORK=true`. The
+production target sets it.
 
-- A start that leaves that work out. The API server and
-  `tools/agent-admin.js upgrade-db` keep doing it.
-- A schema check that works for such a user. Today it reads
-  `information_schema`, which shows a user only the tables it has a right
-  on. So it reports upgrades as missing that are in place.
+Without it the service does the same database work at start as the API
+server: it makes and alters tables, and rewrites rows of tables it does not
+otherwise use. This user may do none of that, so the process exits.
 
-Until then only the test above shows that the list is enough, and it covers
-the fetch handler and the fetch log purge, not a start.
+With it the service changes nothing at start. It only reads which schema
+steps are in place, and exits if the phone provisioning step is not. So
+the schema work must be done before the pod starts, by the API server of
+the same release or by `tools/agent-admin.js upgrade-db`.
+
+`DB_FORCE_SYNC=true` wins over the setting, so `upgrade-db` does its work
+whatever the settings file says.
+
+`tests/provisioning-db-grants.test.mjs` also starts a second process that
+signs in as the user: with the setting it starts, and without it the start
+is refused.
 
 ## Production
 
@@ -466,6 +473,8 @@ staging, with these differences:
 - **The settings Secret holds the service's own database user.**
   `publish-settings.sh --env=production` refuses to run without
   `--db-user-file`.
+- **The service does no schema work at start**
+  (`DB_SKIP_SCHEMA_WORK=true`), because that user may not.
 - **No cluster is bound to it.** Every command names the cluster.
 
 Render it with `render.sh`, not with `kubectl apply -k`:
