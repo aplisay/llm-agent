@@ -470,7 +470,12 @@ export interface Call {
     [key: string]: any;
   };
   start(): Promise<void>;
-  end(reason?: string): Promise<void>;
+  end(reason?: string, transactionLogs?: unknown[], options?: CallEndOptions): Promise<void>;
+}
+
+export interface CallEndOptions {
+  /** When the call really ended, as a `performance.now()` reading. The default is when end() is called. */
+  endedAt?: number;
 }
 
 export interface CallMetadata {
@@ -842,7 +847,7 @@ export async function createCall(callData: {
     data?: string;
     isFinal?: boolean;
     createdAt?: Date;
-  }>) => {
+  }>, options?: CallEndOptions) => {
     // Make this function idempotent - if already called, return the existing promise
     if ((call as any)._endCalled) {
       logger.debug({ callId: call.id, reason }, "call.end() already called, returning existing promise");
@@ -854,6 +859,9 @@ export async function createCall(callData: {
 
     logger.debug({ call, reason, transactionLogCount: transactionLogs?.length }, "logging ending call");
     const endCalledAt = performance.now();
+    const realEnd = options?.endedAt;
+    const endedAt =
+      typeof realEnd === "number" && Number.isFinite(realEnd) ? Math.min(realEnd, endCalledAt) : endCalledAt;
     // Stored before any await, so a concurrent end() gets this same promise.
     const endPromise = (async () => {
       await beforeCallEnd?.(call).catch((err) => {
@@ -883,8 +891,8 @@ export async function createCall(callData: {
         userId: call.userId,
         organisationId: call.organisationId,
         // The API dates the end this long before the request arrives, so the
-        // waits above do not lengthen the call.
-        endDelayMs: Math.round(performance.now() - endCalledAt),
+        // waits above, and teardown before end(), do not lengthen the call.
+        endDelayMs: Math.round(performance.now() - endedAt),
       };
       // Use provided transactionLogs, or fall back to batched logs on call object
       const logsToSend = transactionLogs || (call as any).batchedTransactionLogs;

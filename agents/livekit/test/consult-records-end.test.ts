@@ -106,6 +106,7 @@ const agent = {
 function callInConsult(ctx: JobContext, { callEndMs }: { callEndMs: number }) {
   let session: voice.AgentSession | null = null;
   const callEnds: string[] = [];
+  const callEndTimes: Array<number | undefined> = [];
   const consultEnds: string[] = [];
   const consult = { inProgress: true, ending: null as Promise<void> | null };
   let callEnding: Promise<void> | null = null;
@@ -117,8 +118,9 @@ function callInConsult(ctx: JobContext, { callEndMs }: { callEndMs: number }) {
     agentId: "agent-1",
     start: async () => {},
     // Like the real Call: a second end() gets the first one's promise.
-    end: (reason?: string) =>
+    end: (reason?: string, _logs?: unknown[], options?: { endedAt?: number }) =>
       (callEnding ??= (async () => {
+        callEndTimes.push(options?.endedAt);
         await sleep(callEndMs);
         callEnds.push(reason ?? "");
       })()),
@@ -162,7 +164,7 @@ function callInConsult(ctx: JobContext, { callEndMs }: { callEndMs: number }) {
       recordingOptions: { enabled: false },
       failoverAvailable: false,
     });
-  return { run, callEnds, consultEnds, consult, session: () => session };
+  return { run, callEnds, callEndTimes, consultEnds, consult, session: () => session };
 }
 
 /** Deleting the room runs the job's shutdown callbacks; resolves when they have returned. */
@@ -226,6 +228,28 @@ test("a caller who hangs up during a consult: both records end before the job ex
       await jobExit();
       assert.deepEqual(c.consultEnds, ["Original participant disconnected"]);
       assert.deepEqual(c.callEnds, ["Original participant disconnected"]);
+    } finally {
+      await finish(ctx, c);
+    }
+  });
+});
+
+test("a caller who hangs up: the call's record is dated from the hang-up", async () => {
+  // The record's end is dated from the disconnect event, so the side STT stop
+  // and the usage flush that run before call.end() are not billed.
+  const ctx = fakeJobContext();
+  await runWithJobContextAsync(ctx, async () => {
+    const c = await startedCall(ctx);
+    try {
+      const before = performance.now();
+      ctx.room.emit(RoomEvent.ParticipantDisconnected, { info: { sid: "PA_caller", identity: "caller" } } as any);
+      const after = performance.now();
+      await waitFor(() => c.callEnds.length > 0);
+      const [endedAt] = c.callEndTimes;
+      assert.ok(
+        endedAt !== undefined && endedAt >= before && endedAt <= after,
+        `endedAt ${endedAt} is not the hang-up (${before} to ${after})`,
+      );
     } finally {
       await finish(ctx, c);
     }

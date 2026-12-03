@@ -109,6 +109,27 @@ test("the end request says how long end() held it", async () => {
   assert.ok(endBodies[0].endDelayMs >= 25, `endDelayMs ${endBodies[0].endDelayMs}`);
 });
 
+test("the delay counts from a given end time, so teardown before end() is not billed", async () => {
+  const call = await newCall();
+
+  await call.end("normal", undefined, { endedAt: performance.now() - 1_500 });
+
+  const { endDelayMs } = endBodies[0];
+  assert.ok(endDelayMs >= 1_500 && endDelayMs < 2_500, `endDelayMs ${endDelayMs}`);
+});
+
+test("an end time in the future or not a number counts as now", async () => {
+  const later = await newCall();
+  await later.end("normal", undefined, { endedAt: performance.now() + 60_000 });
+  const broken = await newCall();
+  await broken.end("normal", undefined, { endedAt: Number.NaN });
+
+  assert.equal(endBodies.length, 2);
+  for (const { endDelayMs } of endBodies) {
+    assert.ok(endDelayMs >= 0 && endDelayMs < 1_000, `endDelayMs ${endDelayMs}`);
+  }
+});
+
 test("a task added after end() has taken its tasks runs at once", async () => {
   const call = await newCall();
   await call.end("normal");
