@@ -196,8 +196,8 @@ While that is open, `http://localhost:4000/api/health` and the web app at
 `http://localhost:8080` work on your computer. Carry on with "Talk to an
 agent" in the [local quickstart](quickstart-local.md).
 
-To serve the API to other people, put HTTPS in front of it. The `edge`
-profile in `compose.yaml` does this and needs a domain name. See
+To serve the API and the web app to other people, put HTTPS in front of
+them. The `edge` profile in `compose.yaml` does this and needs a domain name. See
 [production-checklist.md](production-checklist.md). It was not part of this
 run.
 

@@ -17,7 +17,8 @@
 # Optional profiles:
 #   test-page     a one-file page that joins a LiveKit call; development only
 #   sip-livekit   livekit-sip and redis: phone calls through LiveKit SIP
-#   edge          caddy: TLS in front of the API and LiveKit on a public host
+#   edge          caddy: TLS in front of the API, the web app and LiveKit on a
+#                 public host
 # Not here yet: sip-pipecat (the Pipecat worker with sipbridge). Its route to
 # the phone network is still an open decision.
 #
@@ -228,9 +229,9 @@ services:
     logging: *logging
 
   # ── edge (optional) ───────────────────────────────────────────────────────
-  # TLS for a public host. Set APLISAY_DOMAIN (the API) and LIVEKIT_DOMAIN (the
-  # LiveKit server) in .env, point both at this host, and set
-  # LIVEKIT_PUBLIC_URL=wss://<LIVEKIT_DOMAIN>. The web app is not exposed.
+  # TLS for a public host. Set APLISAY_DOMAIN (the API and the web app) and
+  # LIVEKIT_DOMAIN (the LiveKit server) in .env, point both at this host, and
+  # set LIVEKIT_PUBLIC_URL=wss://<LIVEKIT_DOMAIN>.
   # Run with: docker compose --profile edge up
   caddy:
     image: caddy:2.10-alpine
@@ -249,6 +250,7 @@ services:
       - caddydata:/data
     depends_on:
       - api
+      - frontend
       - livekit
     restart: unless-stopped
     logging: *logging
@@ -257,7 +259,15 @@ configs:
   caddyfile:
     content: |
       {$$APLISAY_DOMAIN} {
-        reverse_proxy api:4000
+        # The API's paths go straight to it, so it sees one proxy, not two.
+        # /api alone is a page of the web app.
+        @api path /api/* /progress/* /audio/* /chat/*
+        handle @api {
+          reverse_proxy api:4000
+        }
+        handle {
+          reverse_proxy frontend:8080
+        }
       }
       {$$LIVEKIT_DOMAIN} {
         reverse_proxy livekit:7880
