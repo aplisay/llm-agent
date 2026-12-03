@@ -1,6 +1,6 @@
 /**
  * The schema steps that wait for upgrade-db, and what the boot decides from
- * `information_schema.columns`. lib/database.js applies it.
+ * the tables and columns it finds. lib/database.js applies it.
  */
 import { GUARDED_STEPS, guardedTables, missingParts, stepOff, stepReady, presentAttributes } from '../lib/schema-guards.js';
 
