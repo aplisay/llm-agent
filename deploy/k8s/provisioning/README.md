@@ -9,7 +9,9 @@ fetch their settings files from it. What the service does, and every
 |---|---|
 | `base/` | The Deployment, its Service, its NetworkPolicy, its settings and the Snom CA file. Names no namespace. Not applied directly |
 | `do-staging/` | The staging target: namespace, host name, certificate, load balancer, image |
+| `do-production/` | The production target. It takes its names from a settings file, and names the image by digest |
 | `publish-settings.sh` | Writes the service's own settings Secret |
+| `scripts/provisioning-db-grants.mjs`, at the repo root | Gives the service's own database user its rights, and checks them |
 
 ## How a phone reaches it
 
@@ -114,6 +116,51 @@ kubectl --context=<cluster> -n <namespace> patch networkpolicy provisioning --ty
 It takes effect in seconds. A container that could not start comes up at
 its next try. The next apply of the target puts the rules back.
 
+### Checking that the rule blocks
+
+The steps above show that the rule lets the database through. They do not
+show that it stops anything else. A cluster accepts the rule whether or not
+its network plugin enforces it. A cluster with no nodes shows nothing
+either: no pod runs there. Only a pod on a real cluster can show it.
+
+Run this from the pod when the rule first reaches a cluster. It tries each
+address once and waits five seconds:
+
+```bash
+kubectl --context=<cluster> -n <namespace> exec deploy/provisioning -- node -e '
+const net = require("node:net");
+for (const target of process.argv.slice(1)) {
+  const [host, port] = target.split(":");
+  const socket = net.connect({ host, port: Number(port), timeout: 5000 });
+  const say = (what) => { console.log(target, what); socket.destroy(); };
+  socket.once("connect", () => say("connected"));
+  socket.once("timeout", () => say("no answer"));
+  socket.once("error", (err) => say(err.code));
+}' <database address>:5432 kubernetes.default.svc:443 <another Service of the cluster>:<its port> example.com:443 169.254.169.254:80
+```
+
+| Target | What it stands for | With the rule |
+|---|---|---|
+| The database, port 5432 | The one thing the pod needs | `connected` |
+| `kubernetes.default.svc:443` | The cluster's own API | `no answer` |
+| Another Service of the cluster | Every other workload | `no answer` |
+| `example.com:443` | Any other port outside the cluster | `no answer` |
+| `169.254.169.254:80` | The cloud's metadata server | `no answer` |
+
+A line that says `connected` or `ECONNREFUSED` for one of the last four
+means packets reached that address: the rule is not enforced. The
+`kubernetes.default.svc` line also shows that names still resolve.
+`ENOTFOUND` or `EAI_AGAIN` there means the DNS rule does not fit the
+cluster's DNS pods.
+
+The test proves something only if it can fail. So run it once more with the
+egress rules taken off (the way back above): the last four should then say
+`connected`, or `ECONNREFUSED` where nothing listens. Then apply the target
+again and see them go back to `no answer`.
+
+The rule lets the pod reach port 5432 at any public address, not only the
+database's. A target can narrow it to the database's own address.
+
 ## What the pod needs
 
 | Thing | Where it comes from |
@@ -123,6 +170,7 @@ its next try. The next apply of the target puts the rules back.
 | Secret `provisioning-tls` | The target's cert-manager `Certificate` |
 | The image pull Secret `aplisay-ar-pull` | Made by hand in the namespace. The registry is private |
 | The database upgrade | `tools/agent-admin.js upgrade-db`. Without it the process exits at start |
+| In production, a database user of its own | `scripts/provisioning-db-grants.mjs` ("The database user" below) |
 
 The pod does not start until each Secret exists.
 
@@ -145,6 +193,10 @@ the service reads.
 - It prints the names it bundled and the names it did not find. It never
   prints a value.
 - The pod reads the Secret at start. Roll it after a publish.
+- `--db-user-file=<path>` names a file with two lines, `POSTGRES_USER` and
+  `POSTGRES_PASSWORD`. They go into the bundle in place of the API
+  server's. The script refuses a file that holds anything else, or that
+  names the API server's user. Production must give it.
 
 What it takes from the file, and nothing else:
 
@@ -184,7 +236,9 @@ which hold the bundle of the whole file.
 The API server's image runs the service as it is: the manifests only change
 the command to `node provisioning.mjs`. Run the build the environment's API
 server runs. At start the service does the same start-up database work as
-the API server, so a newer build would do a newer build's work first.
+the API server, so a newer build would do a newer build's work first. In
+production it does none of that work ("Starting as this user"), and a newer
+build would exit if its schema step is not in place.
 
 On staging that is `llm-agent-staging:staging`, which the staging build
 pushes. The pull policy is `Always`, so the pod takes the newest build each
@@ -194,6 +248,9 @@ build, roll it, so it does not wait for its next restart:
 ```bash
 kubectl --context=<cluster> -n b2bua rollout restart deployment/provisioning
 ```
+
+Production names the image by digest, so the pod runs one build until the
+target is changed. "Moving the image at a release" below has the steps.
 
 ## The certificate
 
@@ -315,13 +372,173 @@ A record then. To stop the service and keep the balancer:
 kubectl --context=<cluster> -n b2bua scale deployment/provisioning --replicas=0
 ```
 
-## A production target
+## The database user
 
-There is none yet. Two things a production target must do:
+On staging the service holds the API server's database user. In production
+it has a user of its own, which holds these rights and no others:
 
-- **Name a fixed build.** Name the image by a release tag or a digest.
-- **Use a database user of its own.** A user for this service alone, with
-  only the tables it reads and writes.
+| Table | Rights | Why |
+|---|---|---|
+| `devices` | Read. Update of the fetch record: the model, firmware and certificate the phone reported, the state, a refusal, the version counters and the fetch times | Finds the phone a settings address names. Records each fetch |
+| `device_fetch_logs` | Read, insert, delete | Writes one row for a request. Deletes rows past their keep time |
+| `phones` | Read. Update of `updated_at` only | Reads the phone of a device. Postgres wants an update right before it lets a user lock a row. No phone is changed |
+| `lines` | Read, insert, delete. Update of `position` and `covers` | When a phone reports another model than the one typed, its lines are worked out again |
+| `phone_registrations` | Read, insert, delete | The SIP account of each line. A new line gets one, and a removed line loses its own |
+| `phone_changes` | Read, insert | Records why the lines of a phone changed |
+| `organisations`, `directory_entries`, `extensions`, `extension_members`, `phone_people`, `phone_rules`, `phone_numbers`, `instances` | Read | To work out which lines a phone carries, and their labels |
+| The sequence `line_number_seq` | Use | A new line takes its number from it |
+
+The list, with every column, is `RIGHTS` in
+`scripts/provisioning-db-grants.mjs`. `--list` prints it. A test
+(`tests/provisioning-db-grants.test.mjs`) runs the fetch handler as a user
+that holds only the list.
+
+So this user cannot read an agent, a user, an API key or a call. It cannot
+change a phone's settings address, its owner or its label. It cannot make,
+change or drop a table.
+
+Reads are on whole tables, not on chosen columns: the service reads whole
+rows. So the user can read every column of the tables above, for every
+organisation.
+
+### Making the user
+
+1. **Make the user**, as the database's admin. Make a long random password
+   and keep it out of the repo:
+
+   ```sql
+   CREATE ROLE <user> LOGIN PASSWORD '<password>';
+   ```
+
+   A user made in a cloud console may come with more rights than this.
+   Step 3 finds that.
+2. **Give it the list.** Run this with the settings file of the user that
+   owns the tables, which is the API server's:
+
+   ```bash
+   node scripts/provisioning-db-grants.mjs -p .env.production --role=<user> --apply
+   ```
+
+   It takes every table and sequence right in the schema away from the
+   user, then grants the list, in one transaction. Without `--apply` it
+   prints the statements and changes nothing.
+3. **Check it:**
+
+   ```bash
+   node scripts/provisioning-db-grants.mjs -p .env.production --role=<user> --check
+   ```
+
+   It prints each difference between what the user holds and the list, and
+   exits 1 when there is one. It counts what the user has through `PUBLIC`
+   or another role, an attribute such as `SUPERUSER`, and the right to make
+   tables.
+4. **Publish the settings** with the user's file (see "The settings
+   Secret"), and roll the pod.
+
+Do steps 2 and 3 again after a release that changes the list, before the
+pod runs that release. Do step 3 after each database upgrade: it also names
+a table or column of the list that the database does not have yet.
+
+### Starting as this user
+
+A process with this user must run with `DB_SKIP_SCHEMA_WORK=true`. The
+production target sets it.
+
+Without it the service does the same database work at start as the API
+server: it makes and alters tables, and rewrites rows of tables it does not
+otherwise use. This user may do none of that, so the process exits.
+
+With it the service changes nothing at start. It only reads which schema
+steps are in place, and exits if the phone provisioning step is not. So
+the schema work must be done before the pod starts, by the API server of
+the same release or by `tools/agent-admin.js upgrade-db`.
+
+`DB_FORCE_SYNC=true` wins over the setting, so `upgrade-db` does its work
+whatever the settings file says.
+
+`tests/provisioning-db-grants.test.mjs` also starts a second process that
+signs in as the user: with the setting it starts, and without it the start
+is refused.
+
+## Production
+
+`do-production/` is the production target. It deploys the same objects as
+staging, with these differences:
+
+- **Its names are not in the repo's manifests.** They come from
+  `do-production/settings.env`: the namespace, the host name, the
+  certificate issuer and the image. Copy `settings.env.example` to it and
+  fill in every line. It holds no secret.
+- **The image is named by digest.** A tag is refused.
+- **The settings Secret holds the service's own database user.**
+  `publish-settings.sh --env=production` refuses to run without
+  `--db-user-file`.
+- **The service does no schema work at start**
+  (`DB_SKIP_SCHEMA_WORK=true`), because that user may not.
+- **No cluster is bound to it.** Every command names the cluster.
+
+Render it with `render.sh`, not with `kubectl apply -k`:
+
+```bash
+./deploy/k8s/provisioning/do-production/render.sh | kubectl --context=<cluster> diff -f -
+```
+
+```bash
+./deploy/k8s/provisioning/do-production/render.sh | kubectl --context=<cluster> apply -f -
+```
+
+`kubectl` stops by itself when `settings.env` or one of its lines is
+missing. It does not stop on an empty value, and an empty namespace would
+put the service in the cluster's default one. `render.sh` checks each value
+first and prints nothing when one is wrong.
+
+The target puts a DigitalOcean network load balancer in front, named
+`prov-production`, as staging does. On another cloud the Service patch in
+`do-production/kustomization.yaml` must change: the balancer has to pass
+TCP through and keep the phone's source address.
+
+### Before the first apply
+
+1. **The names.** Fill in `do-production/settings.env`.
+2. **The namespace** exists, and holds the pull Secret `aplisay-ar-pull`.
+3. **The issuer** can prove the host name by DNS. The service has no plain
+   HTTP port, so an HTTP proof cannot work.
+4. **The database** is at the schema the image expects, and at a public
+   address on port 5432 (see "What the pod can reach"). If it is not, give
+   the target a rule that names it.
+5. **The database user** exists and passes the check ("The database user").
+6. **The settings Secret:**
+
+   ```bash
+   ./deploy/k8s/provisioning/publish-settings.sh --env=production --db-user-file=<path> --k8s-context=<cluster>
+   ```
+
+After the apply, the steps are staging's: read the balancer's address, add
+the DNS record for the host name, wait for the certificate, check `/health`
+from outside, and give the API server the same `PROV_PUBLIC_URL`. Then do
+"Checking the rule on a cluster" and "Checking that the rule blocks".
+
+### Moving the image at a release
+
+The pod runs the build named by `IMAGE_DIGEST` in `settings.env`, and
+nothing else moves it. At each release:
+
+1. Wait until production's API server runs the release and its database
+   upgrade is done.
+2. Read the digest of the release's API server image:
+
+   ```bash
+   gcloud artifacts docker images describe europe-west1-docker.pkg.dev/llm-voice/containers/llm-agent/llm-agent:<release tag> --format='value(image_summary.digest)'
+   ```
+
+3. If the release changes the list of database rights, apply and check
+   them ("Making the user", steps 2 and 3).
+4. Put the digest in `settings.env` as `IMAGE_DIGEST`, and commit it. The
+   commit is the record of which build ran when.
+5. Diff, then apply, with `render.sh` as above. The apply changes the pod
+   template, so it rolls the pod. No restart is needed.
+
+To go back, put the earlier digest in and apply again.
 
 ## Behind a proxy instead
 

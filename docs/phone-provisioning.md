@@ -140,6 +140,8 @@ yarn provisioning
 
 It needs the same `POSTGRES_*` settings and `CREDENTIALS_KEY` as the API server, and the database upgrade (`tools/agent-admin.js upgrade-db`, schema 76). It refuses to start when its settings are not safe.
 
+The service can have a database user of its own, with far fewer rights than the API server's. Such a process must run with `DB_SKIP_SCHEMA_WORK=true`, so that it does no schema work at start. The rights are listed with the Kubernetes manifests (below).
+
 | Variable | Use |
 |---|---|
 | `PROV_PUBLIC_URL` | The https address phones fetch from. Set it on the API server too |
@@ -156,7 +158,7 @@ The host name needs a certificate from a public CA that the phones trust.
 
 The service reads `PROV_TLS_CERT_FILE` and `PROV_TLS_KEY_FILE` again once a minute. When they hold a renewed certificate and its key, it serves that certificate to new connections. No restart is needed, and open connections are not cut. If the two files do not fit each other, or cannot be read, the running process keeps the certificate it has and logs a warning. That is true of a running process only: the service does not start with such files.
 
-Kubernetes manifests for the service, with a staging target, are in [deploy/k8s/provisioning](../deploy/k8s/provisioning/README.md).
+Kubernetes manifests for the service, with a staging and a production target, are in [deploy/k8s/provisioning](../deploy/k8s/provisioning/README.md). That page also has the rights of a database user for this service alone, and how to give them.
 
 ### Behind a proxy
 

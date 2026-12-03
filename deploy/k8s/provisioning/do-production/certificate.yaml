@@ -1,0 +1,22 @@
+# The certificate of the production provisioning name, RSA 2048. The name and
+# the issuer come from settings.env (see kustomization.yaml). The issuer must
+# prove the name by DNS: the service has no plain HTTP port for an HTTP-01
+# check.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: provisioning-tls
+spec:
+  secretName: provisioning-tls
+  issuerRef:
+    name: set-from-settings
+    kind: set-from-settings
+  commonName: set-from-settings
+  dnsNames:
+    - set-from-settings
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  duration: 2160h
+  renewBefore: 720h
